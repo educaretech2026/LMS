@@ -185,29 +185,62 @@ export class LiveClassController {
     );
   }
 
-  // Persistent Classroom Chat
-  @Get(':id/messages')
-  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER', 'STUDENT', 'PUBLIC_LEARNER')
-  getChatMessages(@Param('id') id: string, @Req() req: any) {
-    return this.liveClassService.getChatMessages(id, req.user);
+  // Public Endpoint: Persistent Classroom Chat Sync (Webinars & Public Learners)
+  @Public()
+  @Get('public/:id/messages')
+  getPublicChatMessages(@Param('id') id: string, @Req() req: any) {
+    return this.liveClassService.getChatMessages(id, req?.user);
   }
 
+  @Public()
+  @Post('public/:id/messages')
+  savePublicChatMessage(
+    @Param('id') id: string,
+    @Body() body: any,
+    @Req() req: any,
+  ) {
+    const content = body?.message || body?.content || (typeof body === 'string' ? body : '');
+    return this.liveClassService.saveChatMessage(id, content, req?.user, {
+      senderName: body?.senderName || body?.sender,
+      senderRole: body?.senderRole || body?.role,
+      senderId: body?.senderId,
+    });
+  }
+
+  // Persistent Classroom Chat (Authenticated & Public Fallback)
+  @Public()
+  @Get(':id/messages')
+  getChatMessages(@Param('id') id: string, @Req() req: any) {
+    return this.liveClassService.getChatMessages(id, req?.user);
+  }
+
+  @Public()
   @Post(':id/messages')
-  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER', 'STUDENT', 'PUBLIC_LEARNER')
   saveChatMessage(
     @Param('id') id: string,
     @Body() body: any,
     @Req() req: any,
   ) {
     const content = body?.message || body?.content || (typeof body === 'string' ? body : '');
-    return this.liveClassService.saveChatMessage(id, content, req.user);
+    return this.liveClassService.saveChatMessage(id, content, req?.user, {
+      senderName: body?.senderName || body?.sender,
+      senderRole: body?.senderRole || body?.role,
+      senderId: body?.senderId,
+    });
+  }
+
+  // Public Endpoint: Persistent Classroom Files Sync
+  @Public()
+  @Get('public/:id/files')
+  getPublicClassFiles(@Param('id') id: string, @Req() req: any) {
+    return this.liveClassService.getClassFiles(id, req?.user);
   }
 
   // Persistent Classroom Files
+  @Public()
   @Get(':id/files')
-  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER', 'STUDENT', 'PUBLIC_LEARNER')
   getClassFiles(@Param('id') id: string, @Req() req: any) {
-    return this.liveClassService.getClassFiles(id, req.user);
+    return this.liveClassService.getClassFiles(id, req?.user);
   }
 
   @Post(':id/files')

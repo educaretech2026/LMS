@@ -1904,9 +1904,9 @@ export class LiveClassService implements OnModuleInit {
 
   // ── Persistent Chat ──
   async getChatMessages(classId: string, user?: any) {
-    await this.getById(classId, user);
+    const cls = await this.getById(classId, user);
     const messages = await this.prisma.liveClassMessage.findMany({
-      where: { liveClassId: classId },
+      where: { liveClassId: cls.id },
       orderBy: { createdAt: 'asc' },
       take: 200,
     });
@@ -1920,33 +1920,47 @@ export class LiveClassService implements OnModuleInit {
     }));
   }
 
-  async saveChatMessage(classId: string, content: string | any, user: any) {
-    await this.getById(classId, user);
+  async saveChatMessage(
+    classId: string,
+    content: string | any,
+    user?: any,
+    meta?: { senderName?: string; senderRole?: string; senderId?: string },
+  ) {
+    const cls = await this.getById(classId, user);
     const rawContent = typeof content === 'string' ? content : (content?.message || content?.content || '');
     if (!rawContent || !rawContent.trim()) throw new BadRequestException('Message content cannot be empty.');
 
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
-    const normalizedRole = String(roleName || 'STUDENT').toUpperCase().replace(/[\s_]+/g, '_');
-    const senderName = user?.firstName
+    const normalizedRole = String(meta?.senderRole || roleName || 'STUDENT').toUpperCase().replace(/[\s_]+/g, '_');
+    const senderName = meta?.senderName || (user?.firstName
       ? `${user.firstName} ${user.lastName || ''}`.trim()
-      : user?.name || user?.email || 'User';
+      : user?.name || user?.email || 'Learner');
 
-    return this.prisma.liveClassMessage.create({
+    const created = await this.prisma.liveClassMessage.create({
       data: {
-        liveClassId: classId,
-        senderId: user?.id || `guest_${Date.now()}`,
+        liveClassId: cls.id,
+        senderId: meta?.senderId || user?.id || `guest_${Date.now()}`,
         senderName,
         senderRole: normalizedRole,
         content: rawContent.trim().slice(0, 2000),
       },
     });
+
+    return {
+      id: created.id,
+      senderId: created.senderId,
+      senderName: created.senderName,
+      senderRole: created.senderRole,
+      message: created.content,
+      createdAt: created.createdAt,
+    };
   }
 
   // ── Persistent Classroom Files ──
   async getClassFiles(classId: string, user?: any) {
-    await this.getById(classId, user);
+    const cls = await this.getById(classId, user);
     const files = await this.prisma.liveClassFile.findMany({
-      where: { liveClassId: classId },
+      where: { liveClassId: cls.id },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
@@ -1965,7 +1979,7 @@ export class LiveClassService implements OnModuleInit {
     fileData: any,
     user: any,
   ) {
-    await this.getById(classId, user);
+    const cls = await this.getById(classId, user);
     const fileName = fileData.fileName || fileData.name;
     const fileUrl = fileData.fileUrl || fileData.url;
     if (!fileName || !fileUrl) {
@@ -1974,7 +1988,7 @@ export class LiveClassService implements OnModuleInit {
 
     return this.prisma.liveClassFile.create({
       data: {
-        liveClassId: classId,
+        liveClassId: cls.id,
         uploaderId: user?.id || 'unknown',
         fileName: String(fileName).trim().slice(0, 255),
         fileUrl: String(fileUrl).trim(),

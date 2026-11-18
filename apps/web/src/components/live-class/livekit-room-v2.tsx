@@ -154,7 +154,7 @@ export function playHandRaiseChime() {
 export function safePublishData(
   room: any,
   payload: any,
-  options: { reliable?: boolean } = { reliable: true }
+  options: { reliable?: boolean; topic?: string } = { reliable: true }
 ): boolean {
   try {
     if (!room || room.state !== "connected" || !room.localParticipant) {
@@ -1075,14 +1075,17 @@ export function LiveKitClassRoomV2({
     fetchToken();
   }, [fetchToken]);
 
-  // Fetch Pre-attached Files & Initial Chat History for this Live Class
+  // Fetch Pre-attached Files for this Live Class
   useEffect(() => {
-    if (!classId) return;
-    // Public webinar attendees do not have authenticated session cookies;
-    // skip authenticated REST calls to prevent 401 errors in console.
-    if (isWebinar || normalizedRole === "PUBLIC_LEARNER") return;
+    const targetClassId = classId || roomId;
+    if (!targetClassId) return;
 
-    fetchApi<any[]>(`/live-class/${classId}/files`, { silent: true })
+    const isPublicOrWebinar = isWebinar || normalizedRole === "PUBLIC_LEARNER" || !classId;
+    const filesEndpoint = isPublicOrWebinar
+      ? `/live-class/public/${targetClassId}/files`
+      : `/live-class/${targetClassId}/files`;
+
+    fetchApi<any[]>(filesEndpoint, { silent: true })
       .then((files) => {
         if (Array.isArray(files)) {
           setSharedFiles(
@@ -1094,20 +1097,35 @@ export function LiveKitClassRoomV2({
         }
       })
       .catch(() => { });
+  }, [classId, roomId, isWebinar, normalizedRole]);
+
+  // Resilient Persistent Chat Polling Sync (Fallback for dropped packets or WebRTC delays)
+  useEffect(() => {
+    const targetClassId = classId || roomId;
+    if (!targetClassId) return;
+
+    let isMounted = true;
+    const isPublicOrWebinar = isWebinar || normalizedRole === "PUBLIC_LEARNER" || !classId;
+    const messagesEndpoint = isPublicOrWebinar
+      ? `/live-class/public/${targetClassId}/messages`
+      : `/live-class/${targetClassId}/messages`;
 
     const reconcileChat = () => {
-      fetchApi<any[]>(`/live-class/${classId}/messages`, { silent: true })
+      fetchApi<any[]>(messagesEndpoint, { silent: true })
         .then((msgs) => {
-          if (Array.isArray(msgs) && msgs.length > 0) {
+          if (isMounted && Array.isArray(msgs) && msgs.length > 0) {
             setChatMessages((prev) => {
+              const existingIds = new Set(prev.map((m) => m.id).filter(Boolean));
               const existingKeys = new Set(prev.map((m) => `${m.sender}_${m.text}`));
               const toAdd: ChatMessage[] = [];
               for (const m of msgs) {
                 const s = m.senderName || m.sender?.name || m.sender || "User";
                 const t = m.message || m.content || m.text;
-                if (!existingKeys.has(`${s}_${t}`)) {
+                const mId = m.id;
+                const key = `${s}_${t}`;
+                if ((!mId || !existingIds.has(mId)) && !existingKeys.has(key)) {
                   toAdd.push({
-                    id: m.id || Math.random().toString(36).slice(2, 9),
+                    id: mId || Math.random().toString(36).slice(2, 9),
                     sender: s,
                     role: m.senderRole || m.role || "Student",
                     text: t,
@@ -1123,9 +1141,12 @@ export function LiveKitClassRoomV2({
     };
 
     reconcileChat();
-    const chatInterval = setInterval(reconcileChat, 5000);
-    return () => clearInterval(chatInterval);
-  }, [classId, isWebinar, normalizedRole]);
+    const chatInterval = setInterval(reconcileChat, 2500);
+    return () => {
+      isMounted = false;
+      clearInterval(chatInterval);
+    };
+  }, [classId, roomId, isWebinar, normalizedRole]);
 
   // Host Periodic Stage Mode Heartbeat: ensures students who join late or switch tabs immediately sync to active stage
   useEffect(() => {
@@ -2372,17 +2393,30 @@ export function LiveKitClassRoomV2({
                   const newMsg: ChatMessage = {
                     id: Math.random().toString(36).slice(2, 9),
                     sender: confirmedDisplayName || name || "Anonymous",
-                    role: isTeacher ? "Teacher" : "Student",
+                    role: isTeacher ? "Teacher" : (normalizedRole || "Student"),
                     text,
                     timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
                   };
-                  safePublishData(room, { type: "CHAT_MESSAGE", ...newMsg });
-                  setChatMessages((prev) => [...prev, newMsg]);
+                  safePublishData(room, { type: "CHAT_MESSAGE", ...newMsg }, { reliable: true, topic: "chat" });
+                  setChatMessages((prev) => {
+                    if (prev.some((m) => m.id === newMsg.id)) return prev;
+                    return [...prev, newMsg];
+                  });
 
-                  if (classId) {
-                    fetchApi(`/live-class/${classId}/messages`, {
+                  const targetClassId = classId || roomId;
+                  if (targetClassId) {
+                    const isPublicOrWebinar = isWebinar || normalizedRole === "PUBLIC_LEARNER" || !classId;
+                    const endpoint = isPublicOrWebinar
+                      ? `/live-class/public/${targetClassId}/messages`
+                      : `/live-class/${targetClassId}/messages`;
+
+                    fetchApi(endpoint, {
                       method: "POST",
-                      body: JSON.stringify({ message: text }),
+                      body: JSON.stringify({
+                        message: text,
+                        senderName: confirmedDisplayName || name || "Anonymous",
+                        senderRole: isTeacher ? "Teacher" : (normalizedRole || "Student"),
+                      }),
                       silent: true,
                     }).catch(() => { });
                   }
@@ -2447,17 +2481,30 @@ export function LiveKitClassRoomV2({
                 const newMsg: ChatMessage = {
                   id: Math.random().toString(36).slice(2, 9),
                   sender: confirmedDisplayName || name || "Anonymous",
-                  role: isTeacher ? "Teacher" : "Student",
+                  role: isTeacher ? "Teacher" : (normalizedRole || "Student"),
                   text,
                   timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
                 };
-                safePublishData(room, { type: "CHAT_MESSAGE", ...newMsg });
-                setChatMessages((prev) => [...prev, newMsg]);
+                safePublishData(room, { type: "CHAT_MESSAGE", ...newMsg }, { reliable: true, topic: "chat" });
+                setChatMessages((prev) => {
+                  if (prev.some((m) => m.id === newMsg.id)) return prev;
+                  return [...prev, newMsg];
+                });
 
-                if (classId) {
-                  fetchApi(`/live-class/${classId}/messages`, {
+                const targetClassId = classId || roomId;
+                if (targetClassId) {
+                  const isPublicOrWebinar = isWebinar || normalizedRole === "PUBLIC_LEARNER" || !classId;
+                  const endpoint = isPublicOrWebinar
+                    ? `/live-class/public/${targetClassId}/messages`
+                    : `/live-class/${targetClassId}/messages`;
+
+                  fetchApi(endpoint, {
                     method: "POST",
-                    body: JSON.stringify({ message: text }),
+                    body: JSON.stringify({
+                      message: text,
+                      senderName: confirmedDisplayName || name || "Anonymous",
+                      senderRole: isTeacher ? "Teacher" : (normalizedRole || "Student"),
+                    }),
                     silent: true,
                   }).catch(() => { });
                 }
@@ -4292,6 +4339,8 @@ function ClassroomV2Sync({
   allowStudentWhiteboardDrawRef.current = allowStudentWhiteboardDraw;
   const allowStudentSlideDrawRef = useRef(allowStudentSlideDraw);
   allowStudentSlideDrawRef.current = allowStudentSlideDraw;
+  const participantsRef = useRef(participants);
+  participantsRef.current = participants;
 
   // Track and accumulate all participants seen in this live session for attendance
   useEffect(() => {
@@ -4399,8 +4448,9 @@ function ClassroomV2Sync({
           setAllowStudentWhiteboardDraw(!!data.allowStudentDraw);
         } else if (data.type === "CHAT_MESSAGE") {
           setChatMessages((prev: any) => {
+            const msgId = data.id;
             const key = `${data.sender}_${data.text}`;
-            if (prev.some((m: any) => `${m.sender}_${m.text}` === key)) return prev;
+            if (prev.some((m: any) => (m.id && msgId && m.id === msgId) || `${m.sender}_${m.text}` === key)) return prev;
             return [...prev, data];
           });
           if (activeTabRef.current !== "chat") {
@@ -4441,7 +4491,7 @@ function ClassroomV2Sync({
 
           let targetName = data.name || participant?.name;
           if (!targetName || targetName === "Student" || targetName === "Participant") {
-            const found = participants.find((p: any) => p.identity === targetId);
+            const found = participantsRef.current.find((p: any) => p.identity === targetId);
             if (found?.name && found.name !== "Student") {
               targetName = found.name;
             }
@@ -4511,7 +4561,7 @@ function ClassroomV2Sync({
       room.off("dataReceived", handleData);
       room.off("participantConnected", handleParticipantConnected);
     };
-  }, [room, myIdentity, setStageMode, setAllowStudentWhiteboardDraw, setAllowStudentSlideDraw, setChatMessages, setSharedFiles, activeTabRef, setUnreadChatCount, setRaisedHandsList, setIsHandRaised, setBreakState, setMicAllowedByHost, setHostAllowedMicToast, setRemoteRecordingActive, setRemoteRecordingPaused, participants]);
+  }, [room, myIdentity, setStageMode, setAllowStudentWhiteboardDraw, setAllowStudentSlideDraw, setChatMessages, setSharedFiles, activeTabRef, setUnreadChatCount, setRaisedHandsList, setIsHandRaised, setBreakState, setMicAllowedByHost, setHostAllowedMicToast, setRemoteRecordingActive, setRemoteRecordingPaused]);
 
   // Resilient Server-Side Raised Hands Polling Sync (Fallback for dropped packets or late presenter joins)
   useEffect(() => {

@@ -54,6 +54,7 @@ async function handleProxy(request: NextRequest, context: RouteContext) {
     normalizedLower.includes('/raised-hands') ||
     normalizedLower.includes('/hand-raise') ||
     normalizedLower.includes('/lower-all-hands') ||
+    normalizedLower.includes('/messages') ||
     normalizedLower.startsWith('/forms/public') ||
     normalizedLower.endsWith('/public') ||
     normalizedLower.startsWith('/public-auth');
