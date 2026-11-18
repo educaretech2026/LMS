@@ -134,6 +134,17 @@ export function PresentationDeck({
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
+  // Persistent refs for synchronizing state across intervals and WebRTC data events
+  const slidesRef = useRef<SlideItem[]>(slides);
+  slidesRef.current = slides;
+  const currentSlideIndexRef = useRef<number>(currentSlideIndex);
+  currentSlideIndexRef.current = currentSlideIndex;
+  const isProcessingRef = useRef<boolean>(false);
+  const activeFileKeyRef = useRef<string | null>(null);
+
+  // In-memory cache for parsed presentation slides across tab/stage switches: cacheKey -> SlideItem[]
+  const presentationCache = useRef<Map<string, SlideItem[]>>(new Map());
+
   // Drawing Tools State
   const [currentTool, setCurrentTool] = useState<
     "pen" | "highlighter" | "laser" | "arrow" | "rect" | "text" | "eraser" | "select"
@@ -284,6 +295,19 @@ export function PresentationDeck({
   // ─────────────────────────────────────────────────────────────────────────────
   const processPptxFile = useCallback(
     async (fileOrUrl: File | string, fileName?: string) => {
+      const cacheKey = typeof fileOrUrl === "string" ? fileOrUrl : `${fileOrUrl.name}_${fileOrUrl.size}`;
+      const cached = presentationCache.current.get(cacheKey);
+      if (cached && cached.length > 0) {
+        slidesRef.current = cached;
+        setSlides(cached);
+        activeFileKeyRef.current = cacheKey;
+        setIsLoadingPdf(false);
+        setPdfProgress("");
+        return;
+      }
+
+      if (isProcessingRef.current) return;
+      isProcessingRef.current = true;
       setIsLoadingPdf(true);
       setPdfProgress("Unpacking PowerPoint presentation (.pptx)...");
       try {
@@ -501,12 +525,18 @@ export function PresentationDeck({
           });
         }
 
-        setSlides(generatedSlides);
-        setCurrentSlideIndex(0);
+        if (generatedSlides.length > 0) {
+          presentationCache.current.set(cacheKey, generatedSlides);
+          slidesRef.current = generatedSlides;
+          setSlides(generatedSlides);
+          activeFileKeyRef.current = cacheKey;
+          setCurrentSlideIndex(0);
+        }
       } catch (err: any) {
         console.error("PPTX presentation processing error:", err);
         alert(`Failed to load PowerPoint (.pptx): ${err?.message || "Invalid or inaccessible file"}`);
       } finally {
+        isProcessingRef.current = false;
         setIsLoadingPdf(false);
         setPdfProgress("");
       }
@@ -519,6 +549,19 @@ export function PresentationDeck({
   // ─────────────────────────────────────────────────────────────────────────────
   const processPdfFile = useCallback(
     async (fileOrUrl: File | string, fileName?: string) => {
+      const cacheKey = typeof fileOrUrl === "string" ? fileOrUrl : `${fileOrUrl.name}_${fileOrUrl.size}`;
+      const cached = presentationCache.current.get(cacheKey);
+      if (cached && cached.length > 0) {
+        slidesRef.current = cached;
+        setSlides(cached);
+        activeFileKeyRef.current = cacheKey;
+        setIsLoadingPdf(false);
+        setPdfProgress("");
+        return;
+      }
+
+      if (isProcessingRef.current) return;
+      isProcessingRef.current = true;
       setIsLoadingPdf(true);
       setPdfProgress("Initializing slide renderer...");
       try {
@@ -637,7 +680,10 @@ export function PresentationDeck({
         }
 
         if (generatedSlides.length > 0) {
+          presentationCache.current.set(cacheKey, generatedSlides);
+          slidesRef.current = generatedSlides;
           setSlides(generatedSlides);
+          activeFileKeyRef.current = cacheKey;
           setCurrentSlideIndex(0);
         } else {
           throw new Error("No slides could be parsed from this presentation file.");
@@ -646,6 +692,7 @@ export function PresentationDeck({
         console.error("PDF presentation processing error:", err);
         alert(`Failed to load presentation PDF: ${err?.message || "Invalid or inaccessible file"}`);
       } finally {
+        isProcessingRef.current = false;
         setIsLoadingPdf(false);
         setPdfProgress("");
       }
@@ -657,7 +704,7 @@ export function PresentationDeck({
   // 4. Auto-load pre-attached slides if provided
   // ─────────────────────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (slides.length > 0) return;
+    if (slidesRef.current.length > 0 || isProcessingRef.current) return;
     const pptxAttachment = initialFiles.find((f) =>
       /\.(pptx|ppt)$/i.test(f.url) || /\.(pptx|ppt)$/i.test(f.name)
     );
@@ -684,27 +731,27 @@ export function PresentationDeck({
       /\.(png|jpe?g|webp|svg)$/i.test(f.url) || /\.(png|jpe?g|webp|svg)$/i.test(f.name)
     );
     if (imageAttachments.length > 0) {
-      setSlides(
-        imageAttachments.map((f, i) => ({
-          id: `init-img-${i}`,
-          url: f.url,
-          pageNumber: i + 1,
-          title: f.name,
-        }))
-      );
+      const imgSlides = imageAttachments.map((f, i) => ({
+        id: `init-img-${i}`,
+        url: f.url,
+        pageNumber: i + 1,
+        title: f.name,
+      }));
+      slidesRef.current = imgSlides;
+      setSlides(imgSlides);
       if (isTeacher) {
         broadcastPresentationSource(imageAttachments[0].url, imageAttachments[0].name, "image", 0);
       }
     }
-  }, [initialFiles, slides.length, processPdfFile, processPptxFile, broadcastPresentationSource, isTeacher]);
+  }, [initialFiles, processPdfFile, processPptxFile, broadcastPresentationSource, isTeacher]);
 
   // Request active presentation from teacher when student joins or opens slides
   useEffect(() => {
-    if (!isTeacher && slides.length === 0 && room?.localParticipant) {
+    if (!isTeacher && slidesRef.current.length === 0 && !isProcessingRef.current && room?.localParticipant) {
       const payload = JSON.stringify({ type: "REQUEST_PRESENTATION_STATE" });
       room.localParticipant.publishData(new TextEncoder().encode(payload), { reliable: true }).catch(() => { });
     }
-  }, [isTeacher, slides.length, room]);
+  }, [isTeacher, room]);
 
   // Teacher periodic heartbeat sync for late-joining students
   useEffect(() => {
@@ -715,12 +762,12 @@ export function PresentationDeck({
           activePresentationRef.current.fileUrl,
           activePresentationRef.current.fileName,
           activePresentationRef.current.fileType,
-          currentSlideIndex
+          currentSlideIndexRef.current
         );
       }
     }, 15000);
     return () => clearInterval(interval);
-  }, [isTeacher, room, currentSlideIndex, broadcastPresentationSource]);
+  }, [isTeacher, room, broadcastPresentationSource]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // 5. LiveKit Synchronization Receiver (Slide navigation & Real-time strokes)
@@ -755,9 +802,15 @@ export function PresentationDeck({
             return;
           }
           const { fileUrl, fileName, fileType, currentSlideIndex: targetIdx } = data;
-          const isSameFile = activePresentationRef.current?.fileUrl === fileUrl && slides.length > 0;
+          const currentLoadedUrl = activePresentationRef.current?.fileUrl;
+          const isSameFile =
+            (currentLoadedUrl === fileUrl || activeFileKeyRef.current === fileUrl) &&
+            slidesRef.current.length > 0;
           activePresentationRef.current = { fileUrl, fileName, fileType };
+
           if (!isSameFile) {
+            if (isProcessingRef.current) return;
+            activeFileKeyRef.current = fileUrl;
             if (fileType === "pptx") {
               processPptxFile(fileUrl, fileName)
                 .then(() => {
@@ -771,19 +824,21 @@ export function PresentationDeck({
                 })
                 .catch((err) => console.warn("Sync PDF error:", err));
             } else if (fileType === "image") {
-              setSlides([
+              const imgSlides = [
                 {
                   id: `img-slide-${Date.now()}`,
                   url: fileUrl,
                   pageNumber: 1,
                   title: fileName || "Slide",
                 },
-              ]);
+              ];
+              slidesRef.current = imgSlides;
+              setSlides(imgSlides);
               if (typeof targetIdx === "number") setCurrentSlideIndex(targetIdx);
             }
           } else {
             // Already loaded: just sync slide index without re-unpacking/re-rendering pages
-            if (typeof targetIdx === "number" && targetIdx !== currentSlideIndex) {
+            if (typeof targetIdx === "number" && targetIdx !== currentSlideIndexRef.current) {
               setCurrentSlideIndex(targetIdx);
             }
           }
@@ -793,7 +848,7 @@ export function PresentationDeck({
               activePresentationRef.current.fileUrl,
               activePresentationRef.current.fileName,
               activePresentationRef.current.fileType,
-              currentSlideIndex
+              currentSlideIndexRef.current
             );
             if (room?.localParticipant) {
               const payload = JSON.stringify({
@@ -806,6 +861,7 @@ export function PresentationDeck({
           }
         } else if (data.type === "SLIDE_DECK_LOADED" && Array.isArray(data.slides)) {
           if (!isSenderHost) return;
+          slidesRef.current = data.slides;
           setSlides(data.slides);
           setCurrentSlideIndex(0);
         } else if (data.type === "SLIDE_INDEX_CHANGE") {
@@ -861,7 +917,7 @@ export function PresentationDeck({
       room.off("dataReceived", handleIncomingData);
       if (laserTimerRef.current) clearTimeout(laserTimerRef.current);
     };
-  }, [room, onToggleStudentDraw, isTeacher, currentSlideIndex, broadcastPresentationSource, processPdfFile, processPptxFile]);
+  }, [room, onToggleStudentDraw, isTeacher, broadcastPresentationSource, processPdfFile, processPptxFile]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // 5. Canvas Drawing Rendering Loop (Hardened with NaN Guards)
@@ -1114,7 +1170,8 @@ export function PresentationDeck({
   // 7. Slide Navigation Handlers (Teacher Broadcasted)
   // ─────────────────────────────────────────────────────────────────────────────
   const goToSlide = (index: number) => {
-    if (index < 0 || index >= slides.length) return;
+    if (index < 0 || index >= slidesRef.current.length) return;
+    currentSlideIndexRef.current = index;
     setCurrentSlideIndex(index);
 
     if (isTeacher && room?.localParticipant) {
@@ -1295,6 +1352,7 @@ export function PresentationDeck({
               pageNumber: 1,
               title: file.name,
             };
+            slidesRef.current = [newSlide];
             setSlides([newSlide]);
             setCurrentSlideIndex(0);
           }
@@ -1304,6 +1362,10 @@ export function PresentationDeck({
 
       // 4. Lightweight WebRTC Broadcast to students (< 300 bytes)
       if (uploadedUrl && isTeacher) {
+        if (slidesRef.current.length > 0) {
+          presentationCache.current.set(uploadedUrl, slidesRef.current);
+          activeFileKeyRef.current = uploadedUrl;
+        }
         broadcastPresentationSource(
           uploadedUrl,
           file.name,
