@@ -64,7 +64,8 @@ export function StudioDrawer({
 
   const [activeTab, setActiveTab] = useState<"camera" | "audio" | "break">("camera");
 
-  // Audio device enumeration & VU Meter (T4)
+  // Audio & Video device enumeration & VU Meter (T4)
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
   const [speakers, setSpeakers] = useState<MediaDeviceInfo[]>([]);
   const [vuLevel, setVuLevel] = useState<number>(0);
@@ -79,20 +80,38 @@ export function StudioDrawer({
     "https://images.unsplash.com/photo-1523240795612-9a054b0db644?auto=format&fit=crop&w=1280&q=80"
   );
 
-  // Enumerate devices on mount
+  // Enumerate devices on mount and whenever external hardware changes (OBS, USB mics, AirPods)
   const refreshDevices = async () => {
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return;
+      let devices = await navigator.mediaDevices.enumerateDevices();
+      
+      // If labels are empty, try querying momentary stream to unlock labels
+      if (devices.some((d) => d.kind !== "audiooutput" && !d.label)) {
+        try {
+          const temp = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+          temp.getTracks().forEach((t) => t.stop());
+          devices = await navigator.mediaDevices.enumerateDevices();
+        } catch {}
+      }
+
+      setCameras(devices.filter((d) => d.kind === "videoinput"));
       setMicrophones(devices.filter((d) => d.kind === "audioinput"));
       setSpeakers(devices.filter((d) => d.kind === "audiooutput"));
     } catch (err) {
-      console.warn("Could not enumerate audio devices:", err);
+      console.warn("Could not enumerate media devices:", err);
     }
   };
 
   useEffect(() => {
     if (isOpen) {
       refreshDevices();
+    }
+    if (typeof navigator !== "undefined" && navigator.mediaDevices) {
+      navigator.mediaDevices.addEventListener("devicechange", refreshDevices);
+      return () => {
+        navigator.mediaDevices.removeEventListener("devicechange", refreshDevices);
+      };
     }
   }, [isOpen]);
 
@@ -143,12 +162,30 @@ export function StudioDrawer({
     updateSetting("chromaKey", { ...settings.chromaKey, ...updates });
   };
 
-  // Switch mic
+  // Switch camera (OBS Virtual Cam, Camo, USB webcams, Built-in)
+  const handleSelectCamera = async (deviceId: string) => {
+    updateSetting("selectedCameraId", deviceId);
+    if (activeRoom) {
+      try {
+        await activeRoom.switchActiveDevice("videoinput", deviceId || "default");
+        if (typeof window !== "undefined") {
+          localStorage.setItem("livekit_preferred_cam", deviceId);
+        }
+      } catch (err) {
+        console.warn("Failed to switch camera:", err);
+      }
+    }
+  };
+
+  // Switch mic (External USB, AirPods, Virtual Audio)
   const handleSelectMic = async (deviceId: string) => {
     updateSetting("selectedMicId", deviceId);
-    if (activeRoom && deviceId) {
+    if (activeRoom) {
       try {
-        await activeRoom.switchActiveDevice("audioinput", deviceId);
+        await activeRoom.switchActiveDevice("audioinput", deviceId || "default");
+        if (typeof window !== "undefined") {
+          localStorage.setItem("livekit_preferred_mic", deviceId);
+        }
       } catch (err) {
         console.warn("Failed to switch mic:", err);
       }
@@ -158,9 +195,9 @@ export function StudioDrawer({
   // Switch speaker
   const handleSelectSpeaker = async (deviceId: string) => {
     updateSetting("selectedSpeakerId", deviceId);
-    if (activeRoom && deviceId) {
+    if (activeRoom) {
       try {
-        await activeRoom.switchActiveDevice("audiooutput", deviceId);
+        await activeRoom.switchActiveDevice("audiooutput", deviceId || "default");
       } catch (err) {
         console.warn("Failed to switch speaker:", err);
       }
@@ -281,6 +318,38 @@ export function StudioDrawer({
         {/* ========================================================= */}
         {activeTab === "camera" && (
           <>
+            {/* Camera Video Source Selector (OBS, Camo, USB Webcams, Built-in) */}
+            <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Camera size={14} className="text-blue-400" />
+                  <span className="font-semibold text-white">Camera Device Source</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={refreshDevices}
+                  className="text-[10px] text-white/40 hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  <RefreshCw size={10} /> Refresh
+                </button>
+              </div>
+              <select
+                value={settings.selectedCameraId || ""}
+                onChange={(e) => handleSelectCamera(e.target.value)}
+                className="w-full bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-blue-500 cursor-pointer"
+              >
+                <option value="">Default Camera / FaceTime HD</option>
+                {cameras.map((cam) => (
+                  <option key={cam.deviceId} value={cam.deviceId}>
+                    {cam.label || `Camera (${cam.deviceId.slice(0, 8)}...)`}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[10px] text-white/50 leading-relaxed">
+                Connect external USB webcams or third-party camera streaming apps (OBS Virtual Camera, Camo Studio, Elgato Cam Link).
+              </p>
+            </div>
+
             {/* T8: Mirror Effect */}
             <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2">
               <div className="flex items-center justify-between">

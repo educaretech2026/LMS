@@ -132,6 +132,7 @@ export function PresentationDeck({
   const [isResyncing, setIsResyncing] = useState<boolean>(false);
   const [showThumbnails, setShowThumbnails] = useState<boolean>(false);
   const [zoomLevel, setZoomLevel] = useState<number>(1);
+  const [slideRotation, setSlideRotation] = useState<0 | 90 | 180 | 270>(0);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   // Persistent refs for synchronizing state across intervals and WebRTC data events
@@ -611,8 +612,8 @@ export function PresentationDeck({
               ),
             ]);
 
-            // Render at crisp 1.75x scale for sharp text while managing memory
-            const viewport = page.getViewport({ scale: 1.75 });
+            // Render at crisp 1.75x scale respecting intrinsic page orientation
+            const viewport = page.getViewport({ scale: 1.75, rotation: page.rotate || 0 });
             const offCanvas = document.createElement("canvas");
             offCanvas.width = viewport.width;
             offCanvas.height = viewport.height;
@@ -1497,6 +1498,16 @@ export function PresentationDeck({
             <span className="hidden sm:inline">{isResyncing ? "Resyncing..." : "Resync"}</span>
           </button>
 
+          {/* Slide Rotation Button (Fix iPad presentation orientation) */}
+          <button
+            onClick={() => setSlideRotation((prev) => ((prev + 90) % 360) as 0 | 90 | 180 | 270)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white/70 hover:text-white text-[11px] font-semibold transition-colors"
+            title="Rotate presentation orientation (0°, 90°, 180°, 270°)"
+          >
+            <RotateCw size={12} className={slideRotation !== 0 ? "text-blue-400" : ""} />
+            <span className="hidden sm:inline">Rotate {slideRotation > 0 ? `${slideRotation}°` : ""}</span>
+          </button>
+
           {/* Fullscreen toggle */}
           <button
             onClick={() => setIsFullscreen(!isFullscreen)}
@@ -1586,7 +1597,7 @@ export function PresentationDeck({
             <div
               className="relative max-h-full max-w-full flex items-center justify-center select-none shadow-2xl rounded-xl overflow-hidden"
               style={{
-                transform: `scale(${zoomLevel})`,
+                transform: `scale(${zoomLevel}) rotate(${slideRotation}deg)`,
                 transition: "transform 0.15s ease-out",
               }}
             >

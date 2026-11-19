@@ -36,6 +36,7 @@ export interface StudioSettings {
   customBitrateKbps: number;
   selectedMicId: string;
   selectedSpeakerId: string;
+  selectedCameraId?: string;
 }
 
 export type BreakMediaType = "BANNER" | "VIDEO" | "ANNOUNCEMENT";
@@ -79,6 +80,7 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   customBitrateKbps: 750,
   selectedMicId: "",
   selectedSpeakerId: "",
+  selectedCameraId: "",
 };
 
 export const CHROMA_PRESET_BACKGROUNDS: Record<string, { label: string; url: string }> = {

@@ -24,6 +24,7 @@ export default function LiveClassPage() {
   const [mounted, setMounted] = useState(false);
   const [authResolved, setAuthResolved] = useState(false);
   const [activeLiveRoom, setActiveLiveRoom] = useState<ApiLiveClass | null>(null);
+  const [isFloatingPiP, setIsFloatingPiP] = useState(false);
   const { role, email, userId, name: authUserName } = useAuth();
 
   useEffect(() => {
@@ -181,7 +182,7 @@ export default function LiveClassPage() {
 
   return (
     <>
-      {!activeLiveRoom ? (
+      {(!activeLiveRoom || isFloatingPiP) && (
         isDirectWebinarEntry ? (
           <div className="flex flex-col items-center justify-center h-screen w-screen bg-[#06080f] text-white gap-3">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-purple-500 border-t-transparent" />
@@ -192,8 +193,16 @@ export default function LiveClassPage() {
             <LiveClassHubV2 onJoinRoom={handleJoin} />
           </DashboardLayout>
         )
-      ) : (
-        <div className="fixed inset-0 z-50 bg-[#0b0c10] flex flex-col h-[100dvh] overflow-hidden">
+      )}
+
+      {activeLiveRoom && (
+        <div
+          className={
+            isFloatingPiP
+              ? "fixed bottom-5 right-5 z-50 w-80 sm:w-96 md:w-[420px] h-60 sm:h-72 rounded-2xl shadow-2xl border border-white/20 bg-[#0c0e17]/98 backdrop-blur-2xl flex flex-col overflow-hidden transition-all duration-300 ring-1 ring-white/10"
+              : "fixed inset-0 z-50 bg-[#0b0c10] flex flex-col h-[100dvh] overflow-hidden"
+          }
+        >
           <LiveKitClassRoomV2
             classId={activeLiveRoom.id}
             roomId={
@@ -217,7 +226,10 @@ export default function LiveClassPage() {
             subject={activeLiveRoom.subject}
             teacherName={activeLiveRoom.teacherName}
             backgroundImageUrl={activeLiveRoom.backgroundImageUrl || undefined}
+            isFloatingPiP={isFloatingPiP}
+            onTogglePiP={setIsFloatingPiP}
             onLeave={() => {
+              setIsFloatingPiP(false);
               if (isDirectWebinarEntry && !isStaffHost) {
                 window.location.href = `/live/${activeLiveRoom.id}`;
               } else {

@@ -47,6 +47,7 @@ import { PreJoinLobby } from "./pre-join-lobby";
 import { WebinarWelcomeLobby } from "./webinar-welcome-lobby";
 import { SynchronizedWhiteboard } from "./synchronized-whiteboard";
 import { RecordingUploadModal } from "./recording-upload-modal";
+import { useMediaDevices } from "@/hooks/use-media-devices";
 
 interface LiveKitRoomV2Props {
   classId?: string;
@@ -59,6 +60,8 @@ interface LiveKitRoomV2Props {
   subject?: string;
   teacherName?: string;
   backgroundImageUrl?: string | null;
+  isFloatingPiP?: boolean;
+  onTogglePiP?: (floating: boolean) => void;
   onLeave: () => void;
 }
 
@@ -264,10 +267,32 @@ function MediaTrackInitializer({
       const canPublish = isTeacher || !isWebinar;
       if (!canPublish) return;
 
+      const savedMic = typeof localStorage !== "undefined" ? localStorage.getItem("livekit_preferred_mic") : null;
+      const savedCam = typeof localStorage !== "undefined" ? localStorage.getItem("livekit_preferred_cam") : null;
+
+      if (savedMic && savedMic !== "default" && typeof room.switchActiveDevice === "function") {
+        try {
+          await room.switchActiveDevice("audioinput", savedMic);
+        } catch (e) {
+          console.warn("MediaTrackInitializer preferred mic switch warning:", e);
+        }
+      }
+
+      if (savedCam && savedCam !== "default" && typeof room.switchActiveDevice === "function") {
+        try {
+          await room.switchActiveDevice("videoinput", savedCam);
+        } catch (e) {
+          console.warn("MediaTrackInitializer preferred cam switch warning:", e);
+        }
+      }
+
       // 1. Microphone Initialization
       if (initialMicEnabled && !localParticipant.isMicrophoneEnabled) {
         try {
-          await localParticipant.setMicrophoneEnabled(true);
+          await localParticipant.setMicrophoneEnabled(
+            true,
+            savedMic && savedMic !== "default" ? { deviceId: savedMic } : undefined
+          );
         } catch (err) {
           console.warn("MediaTrackInitializer mic auto-enable warning:", err);
         }
@@ -276,12 +301,16 @@ function MediaTrackInitializer({
       // 2. Camera Initialization with Tiered Resolution Fallback
       if (initialCameraEnabled && !localParticipant.isCameraEnabled) {
         try {
-          await localParticipant.setCameraEnabled(true);
+          await localParticipant.setCameraEnabled(
+            true,
+            savedCam && savedCam !== "default" ? { deviceId: savedCam } : undefined
+          );
         } catch (err) {
           console.warn("MediaTrackInitializer primary camera failed, falling back to 360p/standard:", err);
           try {
             await localParticipant.setCameraEnabled(true, {
               resolution: VideoPresets.h360.resolution,
+              deviceId: savedCam && savedCam !== "default" ? savedCam : undefined,
             });
           } catch (fallbackErr) {
             console.warn("MediaTrackInitializer fallback camera failed:", fallbackErr);
@@ -317,8 +346,41 @@ export function LiveKitClassRoomV2({
   subject,
   teacherName,
   backgroundImageUrl,
+  isFloatingPiP,
+  onTogglePiP,
   onLeave,
 }: LiveKitRoomV2Props) {
+  // Floating PiP Mode State
+  const [internalPiP, setInternalPiP] = useState<boolean>(false);
+  const isPiP = isFloatingPiP !== undefined ? isFloatingPiP : internalPiP;
+  const setPiP = useCallback(
+    (val: boolean) => {
+      if (onTogglePiP) {
+        onTogglePiP(val);
+      } else {
+        setInternalPiP(val);
+      }
+    },
+    [onTogglePiP]
+  );
+
+  const handleDocumentPiP = useCallback(async () => {
+    if (typeof window !== "undefined" && "documentPictureInPicture" in window) {
+      try {
+        await (window as any).documentPictureInPicture.requestWindow({
+          width: 440,
+          height: 300,
+        });
+        setPiP(true);
+      } catch (err) {
+        console.warn("Document Picture-in-Picture failed, falling back to in-app PiP:", err);
+        setPiP(true);
+      }
+    } else {
+      setPiP(true);
+    }
+  }, [setPiP]);
+
   // Pre-join Welcome Lobby State
   const [hasJoinedFromLobby, setHasJoinedFromLobby] = useState<boolean>(false);
   const [initialCameraEnabled, setInitialCameraEnabled] = useState<boolean>(true);
@@ -565,10 +627,36 @@ export function LiveKitClassRoomV2({
       let captureStream: MediaStream | null = null;
       let micStream: MediaStream | null = null;
 
+      // 0. Direct screen share track capture (pure screen feed without browser borders or LMS UI)
+      const room = (window as any).__lk_room;
+      if (room) {
+        const localScreenPub = room.localParticipant?.getTrackPublication(Track.Source.ScreenShare);
+        if (localScreenPub?.track?.mediaStreamTrack && localScreenPub.track.mediaStreamTrack.readyState === "live") {
+          try {
+            captureStream = new MediaStream([localScreenPub.track.mediaStreamTrack.clone()]);
+          } catch (e) {
+            console.warn("Direct local screen track clone failed:", e);
+          }
+        }
+        if (!captureStream && room.remoteParticipants) {
+          for (const p of room.remoteParticipants.values()) {
+            const pub = p.getTrackPublication(Track.Source.ScreenShare);
+            if (pub?.track?.mediaStreamTrack && pub.track.mediaStreamTrack.readyState === "live") {
+              try {
+                captureStream = new MediaStream([pub.track.mediaStreamTrack.clone()]);
+                break;
+              } catch (e) {
+                console.warn("Direct remote screen track clone failed:", e);
+              }
+            }
+          }
+        }
+      }
+
       // 1. Apple iPad / iOS Safari getDisplayMedia
       // Safari on iPadOS strictly requires getDisplayMedia({ video: true }) without audio: true or preferCurrentTab.
       // Calling it immediately in the user gesture turn guarantees transient activation is preserved.
-      if (isAppleMobileOrTablet && typeof navigator !== "undefined" && navigator.mediaDevices?.getDisplayMedia) {
+      if (!captureStream && isAppleMobileOrTablet && typeof navigator !== "undefined" && navigator.mediaDevices?.getDisplayMedia) {
         try {
           captureStream = await navigator.mediaDevices.getDisplayMedia({
             video: true,
@@ -660,18 +748,41 @@ export function LiveKitClassRoomV2({
         throw new Error("Unable to capture video stream on this device. Please grant screen/camera permissions.");
       }
 
-      // Capture presenter microphone for crystal clear audio commentary (always works across all platforms)
+      // Region Capture (CropTarget API): Exclude sidebars, headers, controls, and letterboxing
+      if (captureStream && typeof window !== "undefined" && "CropTarget" in window) {
+        const stageEl = document.getElementById("live-classroom-stage");
+        const cropTargetApi = (window as any).CropTarget;
+        if (stageEl && cropTargetApi && typeof cropTargetApi.fromElement === "function") {
+          const [videoTrack] = captureStream.getVideoTracks();
+          if (videoTrack && typeof (videoTrack as any).cropTo === "function") {
+            try {
+              const cropTarget = await cropTargetApi.fromElement(stageEl);
+              await (videoTrack as any).cropTo(cropTarget);
+            } catch (cropErr) {
+              console.warn("Region Capture cropTo error (non-fatal):", cropErr);
+            }
+          }
+        }
+      }
+
+      // Capture presenter microphone for crystal clear audio commentary (supports preferred external mic)
       if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+        const savedMic = typeof localStorage !== "undefined" ? localStorage.getItem("livekit_preferred_mic") : null;
         try {
           micStream = await navigator.mediaDevices.getUserMedia({
             audio: {
+              deviceId: savedMic && savedMic !== "default" ? { exact: savedMic } : undefined,
               echoCancellation: true,
               noiseSuppression: true,
               autoGainControl: true,
             },
           });
         } catch (mErr) {
-          console.warn("Microphone capture failed:", mErr);
+          try {
+            micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } catch (fallbackMicErr) {
+            console.warn("Microphone capture failed:", fallbackMicErr);
+          }
         }
       }
 
@@ -1327,7 +1438,11 @@ export function LiveKitClassRoomV2({
           setIsUnexpectedDisconnect(true);
         }
       }}
-      className="h-[100dvh] w-full flex p-1 sm:p-2 md:p-3 gap-1.5 sm:gap-2.5 md:gap-3 bg-[#08090d] text-slate-100 overflow-hidden select-none safe-area-x safe-area-b"
+      className={
+        isPiP
+          ? "w-full h-full flex flex-col bg-[#0b0c10] text-slate-100 overflow-hidden select-none p-1.5"
+          : "h-[100dvh] w-full flex p-1 sm:p-2 md:p-3 gap-1.5 sm:gap-2.5 md:gap-3 bg-[#08090d] text-slate-100 overflow-hidden select-none safe-area-x safe-area-b"
+      }
     >
       {/* Synchronization Engine */}
       <ClassroomV2Sync
@@ -1413,7 +1528,21 @@ export function LiveKitClassRoomV2({
         </div>
       )}
 
-      {/* ── 1. LEFT NAVIGATION SIDEBAR ── */}
+      {isPiP ? (
+        <LiveKitPiPView
+          classTitle={classTitle}
+          isTeacher={isTeacher}
+          isWebinar={isWebinar}
+          classId={classId}
+          recordingStatus={recordingStatus}
+          recordingDuration={recordingDuration}
+          formatRecordingDuration={formatRecordingDuration}
+          onExpand={() => setPiP(false)}
+          onLeave={onLeave}
+        />
+      ) : (
+        <>
+          {/* ── 1. LEFT NAVIGATION SIDEBAR ── */}
       <aside className="w-14 sm:w-16 shrink-0 hidden md:flex flex-col items-center justify-between py-2.5 sm:py-4 px-1.5 bg-[#12141c] border border-white/10 rounded-2xl md:rounded-3xl shadow-xl z-20 select-none overflow-y-auto scrollbar-none">
         {/* App Logo */}
         <div className="flex flex-col items-center gap-1">
@@ -2532,6 +2661,8 @@ export function LiveKitClassRoomV2({
           )}
         </div>
       </MobileSheet>
+        </>
+      )}
 
       {/* ── ATTENDANCE & ATTENDEE ROSTER MODAL ── */}
       {isTeacher && showAttendanceModal && (
@@ -3081,18 +3212,50 @@ function V2ClassVideoGrid({
     return teacher || uniqueCameras[0] || null;
   }, [uniqueCameras, selectedSpotlightId]);
 
+  // Screen presentation rotation state (0°, 90°, 180°, 270°) for iPad orientation fix
+  const [screenRotation, setScreenRotation] = useState<0 | 90 | 180 | 270>(0);
+
   // Screen Share Spotlight View
   if (screenTrack) {
     return (
       <div className="h-full w-full flex flex-col p-2.5 sm:p-3 gap-2.5 overflow-hidden">
         {/* Dominant Screen Share Presentation Video */}
-        <div className="flex-1 min-h-0 relative rounded-2xl sm:rounded-3xl overflow-hidden bg-black/70 border border-white/10 shadow-2xl">
-          <FocusLayout trackRef={screenTrack} style={{ height: "100%", width: "100%" }} />
-          <div className="absolute top-3 left-3 bg-blue-600/90 text-white text-xs font-semibold px-3 py-1.5 rounded-xl shadow-lg flex items-center gap-2 backdrop-blur-md border border-blue-400/30">
+        <div className="flex-1 min-h-0 relative rounded-2xl sm:rounded-3xl overflow-hidden bg-black/70 border border-white/10 shadow-2xl flex items-center justify-center">
+          <div
+            className="w-full h-full flex items-center justify-center transition-all duration-200"
+            style={{
+              transform: `rotate(${screenRotation}deg)`,
+              transformOrigin: "center center",
+            }}
+          >
+            <FocusLayout trackRef={screenTrack} style={{ height: "100%", width: "100%", objectFit: "contain" }} />
+          </div>
+          <div className="absolute top-3 left-3 bg-blue-600/90 text-white text-xs font-semibold px-3 py-1.5 rounded-xl shadow-lg flex items-center gap-2 backdrop-blur-md border border-blue-400/30 z-20">
             <Monitor size={14} />
             <span>
               {isWebinar ? "Webinar Presentation" : "Screen Presentation"} ({screenTrack.participant?.name || "Presenter"})
             </span>
+          </div>
+
+          {/* iPad Orientation Fix & Screen Rotation Badge */}
+          <div className="absolute top-3 right-3 flex items-center gap-1.5 z-20">
+            <button
+              onClick={() => setScreenRotation((prev) => ((prev + 90) % 360) as 0 | 90 | 180 | 270)}
+              className="bg-black/75 hover:bg-black/95 text-white text-xs font-semibold px-2.5 py-1.5 rounded-xl shadow-lg flex items-center gap-1.5 backdrop-blur-md border border-white/20 transition-all cursor-pointer"
+              title="Rotate Screen Presentation (fix iPad sideways presentation)"
+            >
+              <RotateCw size={13} className={screenRotation !== 0 ? "text-blue-400" : ""} />
+              <span>Rotate {screenRotation > 0 ? `(${screenRotation}°)` : ""}</span>
+            </button>
+            {screenRotation !== 0 && (
+              <button
+                onClick={() => setScreenRotation(0)}
+                className="bg-white/10 hover:bg-white/20 text-white text-xs px-2 py-1.5 rounded-xl shadow backdrop-blur-md border border-white/15 transition-all cursor-pointer"
+                title="Reset to 0°"
+              >
+                Reset
+              </button>
+            )}
           </div>
         </div>
 
@@ -3683,6 +3846,134 @@ function FloatingCamPiP({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// COMPACT FLOATING PIP CLASSROOM VIEW
+// ─────────────────────────────────────────────────────────────────────────────
+function LiveKitPiPView({
+  classTitle,
+  isTeacher,
+  isWebinar,
+  classId,
+  recordingStatus,
+  recordingDuration,
+  formatRecordingDuration,
+  onExpand,
+  onLeave,
+}: {
+  classTitle?: string;
+  isTeacher: boolean;
+  isWebinar?: boolean;
+  classId?: string;
+  recordingStatus: string;
+  recordingDuration: number;
+  formatRecordingDuration: (s: number) => string;
+  onExpand: () => void;
+  onLeave: () => void;
+}) {
+  const room = useRoomContext();
+  const { buttonProps: micProps, enabled: micOn } = useTrackToggle({ source: Track.Source.Microphone });
+  const { buttonProps: camProps, enabled: camOn } = useTrackToggle({ source: Track.Source.Camera });
+
+  const handleToggleMic = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      if (room?.localParticipant) {
+        await room.localParticipant.setMicrophoneEnabled(!micOn);
+      } else if (typeof micProps.onClick === "function") {
+        micProps.onClick(e as any);
+      }
+    } catch {}
+  };
+
+  const handleToggleCam = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      if (room?.localParticipant) {
+        await room.localParticipant.setCameraEnabled(!camOn);
+      } else if (typeof camProps.onClick === "function") {
+        camProps.onClick(e as any);
+      }
+    } catch {}
+  };
+
+  return (
+    <div className="w-full h-full flex flex-col justify-between bg-[#0e1017] rounded-xl overflow-hidden select-none relative p-2.5">
+      {/* Mini PiP Header */}
+      <div className="flex items-center justify-between pb-1.5 border-b border-white/10 px-1 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+          <span className="text-xs font-bold text-white truncate max-w-[130px] sm:max-w-[170px]">
+            {classTitle || (isWebinar ? "Webinar Stage" : "Live Class")}
+          </span>
+          {recordingStatus === "recording" && (
+            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-500 text-white shrink-0">
+              REC {formatRecordingDuration(recordingDuration)}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={onExpand}
+            className="p-1 rounded-lg bg-blue-600/30 hover:bg-blue-600/50 text-blue-300 transition-colors"
+            title="Expand to Full Class Stage"
+          >
+            <Maximize2 size={13} />
+          </button>
+          <button
+            onClick={onLeave}
+            className="p-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 text-rose-400 transition-colors"
+            title="Leave Class"
+          >
+            <LogOut size={13} />
+          </button>
+        </div>
+      </div>
+
+      {/* Mini PiP Central Stage Area */}
+      <div className="flex-1 min-h-0 my-1.5 relative rounded-xl overflow-hidden bg-black/70 border border-white/10 flex items-center justify-center">
+        <V2ClassVideoGrid
+          isTeacher={isTeacher}
+          classId={classId}
+          isWebinar={isWebinar}
+          raisedHands={new Set<string>()}
+        />
+      </div>
+
+      {/* Mini PiP Micro Control Footer */}
+      <div className="flex items-center justify-between pt-1 px-1 shrink-0 text-white">
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleToggleMic}
+            className={`h-7 w-7 rounded-full flex items-center justify-center transition-all ${
+              micOn ? "bg-white/15 text-white" : "bg-rose-500/30 text-rose-400"
+            }`}
+            title={micOn ? "Mute Microphone" : "Unmute Microphone"}
+          >
+            {micOn ? <Mic size={13} /> : <MicOff size={13} />}
+          </button>
+          <button
+            onClick={handleToggleCam}
+            className={`h-7 w-7 rounded-full flex items-center justify-center transition-all ${
+              camOn ? "bg-white/15 text-white" : "bg-rose-500/30 text-rose-400"
+            }`}
+            title={camOn ? "Turn Off Camera" : "Turn On Camera"}
+          >
+            {camOn ? <Video size={13} /> : <VideoOff size={13} />}
+          </button>
+          <span className="text-[10px] text-white/50">{isTeacher ? "Presenter" : "Connected"}</span>
+        </div>
+        <button
+          onClick={onExpand}
+          className="text-[10px] text-blue-400 hover:text-blue-300 font-semibold flex items-center gap-1 cursor-pointer"
+        >
+          <span>Expand</span>
+          <Maximize2 size={11} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // BOTTOM TOUCH CONTROL DOCK
 // ─────────────────────────────────────────────────────────────────────────────
 function V2BottomControlDock({
@@ -3724,6 +4015,46 @@ function V2BottomControlDock({
   const { buttonProps: micProps, enabled: micOn } = useTrackToggle({ source: Track.Source.Microphone });
   const { buttonProps: camProps, enabled: camOn } = useTrackToggle({ source: Track.Source.Camera });
   const { buttonProps: screenProps, enabled: screenOn } = useTrackToggle({ source: Track.Source.ScreenShare });
+
+  // External Hardware & Camera Device Enumeration
+  const { audioInputs, videoInputs, audioOutputs } = useMediaDevices();
+  const [showMicMenu, setShowMicMenu] = useState<boolean>(false);
+  const [showCamMenu, setShowCamMenu] = useState<boolean>(false);
+  const [activeMicId, setActiveMicId] = useState<string>(() =>
+    typeof localStorage !== "undefined" ? localStorage.getItem("livekit_preferred_mic") || "default" : "default"
+  );
+  const [activeCamId, setActiveCamId] = useState<string>(() =>
+    typeof localStorage !== "undefined" ? localStorage.getItem("livekit_preferred_cam") || "default" : "default"
+  );
+
+  const handleSelectMic = (deviceId: string) => {
+    setActiveMicId(deviceId);
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("livekit_preferred_mic", deviceId);
+    }
+    if (room && typeof room.switchActiveDevice === "function") {
+      room.switchActiveDevice("audioinput", deviceId);
+    }
+    setShowMicMenu(false);
+  };
+
+  const handleSelectCamera = (deviceId: string) => {
+    setActiveCamId(deviceId);
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("livekit_preferred_cam", deviceId);
+    }
+    if (room && typeof room.switchActiveDevice === "function") {
+      room.switchActiveDevice("videoinput", deviceId);
+    }
+    setShowCamMenu(false);
+  };
+
+  const handleSelectOutput = (deviceId: string) => {
+    if (room && typeof room.switchActiveDevice === "function") {
+      room.switchActiveDevice("audiooutput", deviceId);
+    }
+    setShowMicMenu(false);
+  };
 
   const handleToggleMic = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -3770,7 +4101,7 @@ function V2BottomControlDock({
       className="h-14 sm:h-16 md:h-18 shrink-0 bg-[#12141c]/95 backdrop-blur-md border-t border-white/10 px-2 sm:px-6 flex items-center justify-center gap-1.5 sm:gap-3 md:gap-3.5 z-30 overflow-x-auto scrollbar-none"
       style={{ paddingBottom: "max(6px, env(safe-area-inset-bottom))" }}
     >
-      {/* Microphone Toggle (Circular) */}
+      {/* Microphone Toggle with Device Dropdown Selector */}
       {isWebinar && !isTeacher && !micAllowedByHost ? (
         <div
           className="h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 rounded-full bg-white/5 border border-white/10 text-white/40 flex items-center justify-center select-none shadow-md shrink-0"
@@ -3779,27 +4110,102 @@ function V2BottomControlDock({
           <MicOff size={18} />
         </div>
       ) : (
-        <button
-          {...micProps}
-          onClick={handleToggleMic}
-          className={`h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer relative shadow-md shrink-0 ${
-            micOn
-              ? "bg-white/10 hover:bg-white/15 text-white border border-white/10"
-              : "bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/40"
-          }`}
-          title={micOn ? "Mute Microphone" : "Unmute Microphone"}
-        >
-          {micAllowedByHost && !isTeacher && (
-            <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-            </span>
+        <div className="relative inline-flex items-center shrink-0">
+          <button
+            {...micProps}
+            onClick={handleToggleMic}
+            className={`h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer relative shadow-md shrink-0 ${
+              micOn
+                ? "bg-white/10 hover:bg-white/15 text-white border border-white/10"
+                : "bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/40"
+            }`}
+            title={micOn ? "Mute Microphone" : "Unmute Microphone"}
+          >
+            {micAllowedByHost && !isTeacher && (
+              <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+              </span>
+            )}
+            {micOn ? <Mic size={18} /> : <MicOff size={18} />}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowMicMenu((prev) => !prev);
+              setShowCamMenu(false);
+            }}
+            className="absolute -top-1 -right-1 h-5 w-5 rounded-full bg-[#1b1e2a] hover:bg-[#282d3f] border border-white/20 text-white/80 hover:text-white flex items-center justify-center shadow-md transition-transform active:scale-90 cursor-pointer z-10"
+            title="Select Microphone / Audio Device"
+          >
+            <ChevronDown size={11} />
+          </button>
+
+          {showMicMenu && (
+            <div
+              className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 w-64 sm:w-72 bg-[#161822] border border-white/15 rounded-2xl shadow-2xl p-2.5 z-50 text-white backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-150"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-white/10 text-xs font-bold text-white/80 px-1">
+                <div className="flex items-center gap-1.5">
+                  <Mic size={13} className="text-blue-400" />
+                  <span>Microphone Device</span>
+                </div>
+                <button onClick={() => setShowMicMenu(false)} className="text-white/40 hover:text-white">
+                  <X size={12} />
+                </button>
+              </div>
+              <div className="max-h-44 overflow-y-auto space-y-1 scrollbar-thin">
+                <button
+                  onClick={() => handleSelectMic("default")}
+                  className={`w-full text-left px-2 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors ${
+                    activeMicId === "default" ? "bg-blue-600 text-white font-semibold" : "hover:bg-white/10 text-white/80"
+                  }`}
+                >
+                  <span className="truncate">Default Microphone</span>
+                  {activeMicId === "default" && <Check size={13} />}
+                </button>
+                {audioInputs.map((d, idx) => {
+                  const isSelected = activeMicId === d.deviceId;
+                  return (
+                    <button
+                      key={d.deviceId || idx}
+                      onClick={() => handleSelectMic(d.deviceId)}
+                      className={`w-full text-left px-2 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors ${
+                        isSelected ? "bg-blue-600 text-white font-semibold" : "hover:bg-white/10 text-white/80"
+                      }`}
+                    >
+                      <span className="truncate">{d.label || `Microphone ${idx + 1}`}</span>
+                      {isSelected && <Check size={13} />}
+                    </button>
+                  );
+                })}
+              </div>
+              {audioOutputs.length > 0 && (
+                <>
+                  <div className="border-t border-white/10 pt-1.5 mt-1.5 px-1 pb-1 text-[11px] font-bold text-white/50">
+                    Speakers / Output
+                  </div>
+                  <div className="max-h-24 overflow-y-auto space-y-1 scrollbar-thin">
+                    {audioOutputs.map((d, idx) => (
+                      <button
+                        key={d.deviceId || idx}
+                        onClick={() => handleSelectOutput(d.deviceId)}
+                        className="w-full text-left px-2 py-1.5 rounded-lg text-xs hover:bg-white/10 text-white/80 flex items-center justify-between transition-colors"
+                      >
+                        <span className="truncate">{d.label || `Speaker ${idx + 1}`}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
           )}
-          {micOn ? <Mic size={18} /> : <MicOff size={18} />}
-        </button>
+        </div>
       )}
 
-      {/* Camera Toggle (Circular) */}
+      {/* Camera Toggle with Device Dropdown Selector */}
       {isWebinar && !isTeacher ? (
         <div
           className="h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 rounded-full bg-white/5 border border-white/10 text-white/40 flex items-center justify-center select-none shadow-md shrink-0"
@@ -3808,18 +4214,78 @@ function V2BottomControlDock({
           <VideoOff size={18} />
         </div>
       ) : (
-        <button
-          {...camProps}
-          onClick={handleToggleCam}
-          className={`h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shadow-md shrink-0 ${
-            camOn
-              ? "bg-white/10 hover:bg-white/15 text-white border border-white/10"
-              : "bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/40"
-          }`}
-          title={camOn ? "Turn Off Camera" : "Turn On Camera"}
-        >
-          {camOn ? <Video size={18} /> : <VideoOff size={18} />}
-        </button>
+        <div className="relative inline-flex items-center shrink-0">
+          <button
+            {...camProps}
+            onClick={handleToggleCam}
+            className={`h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer shadow-md shrink-0 ${
+              camOn
+                ? "bg-white/10 hover:bg-white/15 text-white border border-white/10"
+                : "bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/40"
+            }`}
+            title={camOn ? "Turn Off Camera" : "Turn On Camera"}
+          >
+            {camOn ? <Video size={18} /> : <VideoOff size={18} />}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowCamMenu((prev) => !prev);
+              setShowMicMenu(false);
+            }}
+            className="absolute -top-1 -right-1 h-5 w-5 rounded-full bg-[#1b1e2a] hover:bg-[#282d3f] border border-white/20 text-white/80 hover:text-white flex items-center justify-center shadow-md transition-transform active:scale-90 cursor-pointer z-10"
+            title="Select Camera Device (OBS Virtual Camera, Camo, USB webcams)"
+          >
+            <ChevronDown size={11} />
+          </button>
+
+          {showCamMenu && (
+            <div
+              className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 w-64 sm:w-72 bg-[#161822] border border-white/15 rounded-2xl shadow-2xl p-2.5 z-50 text-white backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-150"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-white/10 text-xs font-bold text-white/80 px-1">
+                <div className="flex items-center gap-1.5">
+                  <Video size={13} className="text-purple-400" />
+                  <span>Camera Device Source</span>
+                </div>
+                <button onClick={() => setShowCamMenu(false)} className="text-white/40 hover:text-white">
+                  <X size={12} />
+                </button>
+              </div>
+              <div className="max-h-44 overflow-y-auto space-y-1 scrollbar-thin">
+                <button
+                  onClick={() => handleSelectCamera("default")}
+                  className={`w-full text-left px-2 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors ${
+                    activeCamId === "default" ? "bg-purple-600 text-white font-semibold" : "hover:bg-white/10 text-white/80"
+                  }`}
+                >
+                  <span className="truncate">Default Camera</span>
+                  {activeCamId === "default" && <Check size={13} />}
+                </button>
+                {videoInputs.map((d, idx) => {
+                  const isSelected = activeCamId === d.deviceId;
+                  return (
+                    <button
+                      key={d.deviceId || idx}
+                      onClick={() => handleSelectCamera(d.deviceId)}
+                      className={`w-full text-left px-2 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors ${
+                        isSelected ? "bg-purple-600 text-white font-semibold" : "hover:bg-white/10 text-white/80"
+                      }`}
+                    >
+                      <span className="truncate">{d.label || `Camera ${idx + 1}`}</span>
+                      {isSelected && <Check size={13} />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="text-[10px] text-white/40 px-1 pt-1.5 mt-1.5 border-t border-white/10">
+                Supports OBS Virtual Camera, Camo Studio, Elgato Cam Link, and external webcams.
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Screen Share (Circular - Teacher / Presenter) */}
