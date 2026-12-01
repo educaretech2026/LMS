@@ -1362,15 +1362,23 @@ export default function AdmissionPage() {
                       }`}
                     >
                       {/* Country Code Dropdown */}
-                      <div className="relative flex items-center shrink-0 border-r border-border-soft/80 h-full max-w-[140px] sm:max-w-[150px]">
+                      <div className="relative flex items-center shrink-0 border-r border-border-soft/80 h-full w-[82px] sm:w-[92px]">
+                        <div className="flex items-center justify-between w-full h-full pl-2.5 pr-1.5 pointer-events-none select-none">
+                          <span className="text-xs font-bold font-mono text-text-primary truncate">
+                            {COUNTRY_CODES.find((c) => c.dialCode === formData.countryCode)?.flag || "🌐"}{" "}
+                            {formData.countryCode}
+                          </span>
+                          <ChevronDown className="w-3 h-3 text-text-muted shrink-0" />
+                        </div>
                         <select
                           value={formData.countryCode}
                           onChange={(e) => {
                             setFormData({ ...formData, countryCode: e.target.value });
                             clearFieldError("contactNumber");
                           }}
-                          className="h-full pl-3 pr-6 bg-transparent text-xs font-bold font-mono text-text-primary rounded-l-xl appearance-none cursor-pointer focus:outline-none hover:bg-slate-50 transition-colors truncate"
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                           title="Select Country Dialing Code"
+                          aria-label="Country Dialing Code"
                         >
                           {COUNTRY_CODES.map((c) => (
                             <option key={`${c.code}-${c.dialCode}`} value={c.dialCode} className="text-xs font-sans text-slate-800">
@@ -1378,7 +1386,6 @@ export default function AdmissionPage() {
                             </option>
                           ))}
                         </select>
-                        <ChevronDown className="w-3 h-3 text-text-muted pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
                       </div>
 
                       {/* Phone Number Input */}
@@ -1391,7 +1398,7 @@ export default function AdmissionPage() {
                           clearFieldError("contactNumber");
                         }}
                         placeholder={formData.countryCode === "+91" ? "9876543210" : "Mobile number"}
-                        className="flex-1 h-full px-3 text-sm font-mono text-text-primary placeholder:text-text-muted bg-transparent focus:outline-none"
+                        className="flex-1 min-w-0 h-full px-3 text-sm font-mono text-text-primary placeholder:text-text-muted bg-transparent focus:outline-none"
                       />
                     </div>
                     {errors.contactNumber ? (

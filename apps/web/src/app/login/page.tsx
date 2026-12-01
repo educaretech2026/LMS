@@ -23,9 +23,14 @@ export default function LoginPage() {
         method: "POST",
         body: JSON.stringify({ email, password }),
       });
-      // Smooth client-side navigation to dashboard without tearing down DOM or re-downloading bundles
-      router.push("/");
-      router.refresh();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("educare:auth-changed"));
+        // Hard-navigate to "/" so Server Components and AuthProvider load with the fresh HttpOnly cookie
+        window.location.assign("/");
+      } else {
+        router.push("/");
+        router.refresh();
+      }
     } catch (err: any) {
       setError(err.message || "Invalid credentials");
     } finally {

@@ -54,44 +54,74 @@ export function AuthProvider({
   const [permissions, setPermissions] = useState<string[]>(initialPermissions);
   const [mustChangePassword, setMustChangePassword] = useState<boolean>(initialMustChangePassword);
 
+  const syncFromServer = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/me', {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.authenticated && data.user) {
+        const userRole =
+          typeof data.user.role === 'object'
+            ? data.user.role?.name
+            : data.user.role;
+        setRole(userRole || null);
+        const computedName = data.user.firstName
+          ? `${data.user.firstName} ${data.user.lastName || ''}`.trim()
+          : (data.user.name || null);
+        setName(computedName);
+        setEmail(data.user.email || null);
+        setUserId(data.user.id || null);
+        setCentreName(data.user.centreName || null);
+        if (typeof data.user.mustChangePassword === 'boolean') {
+          setMustChangePassword(data.user.mustChangePassword);
+        }
+
+        let perms: string[] = [];
+        if (Array.isArray(data.user.permissions)) {
+          perms = data.user.permissions;
+        } else if (Array.isArray(data.user.role?.permissions)) {
+          perms = data.user.role.permissions
+            .map((p: any) => p.permission?.action || p.action)
+            .filter(Boolean);
+        }
+        setPermissions(perms);
+      } else if (data && data.authenticated === false) {
+        setRole(null);
+        setName(null);
+        setEmail(null);
+        setUserId(null);
+        setCentreName(null);
+        setPermissions([]);
+      }
+    } catch {}
+  }, []);
+
+  // Sync state if server-rendered initial props change across router.refresh()
+  useEffect(() => {
+    if (initialRole !== undefined) setRole(initialRole);
+    if (initialName !== undefined) setName(initialName);
+    if (initialEmail !== undefined) setEmail(initialEmail);
+    if (initialCentreName !== undefined) setCentreName(initialCentreName);
+    if (initialUserId !== undefined) setUserId(initialUserId);
+  }, [initialRole, initialName, initialEmail, initialCentreName, initialUserId]);
+
   useEffect(() => {
     // If state wasn't populated from server initial props, query the same-origin BFF /api/auth/me
     if (!role || permissions.length === 0) {
-      fetch('/api/auth/me', { credentials: 'include' })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data?.authenticated && data.user) {
-            const userRole =
-              typeof data.user.role === 'object'
-                ? data.user.role?.name
-                : data.user.role;
-            setRole(userRole || null);
-            const computedName = data.user.firstName
-              ? `${data.user.firstName} ${data.user.lastName || ''}`.trim()
-              : (data.user.name || null);
-            setName(computedName);
-            setEmail(data.user.email || null);
-            setUserId(data.user.id || null);
-            if (data.user.centreName) setCentreName(data.user.centreName);
-            if (typeof data.user.mustChangePassword === 'boolean') {
-              setMustChangePassword(data.user.mustChangePassword);
-            }
-
-            // Extract permissions array
-            let perms: string[] = [];
-            if (Array.isArray(data.user.permissions)) {
-              perms = data.user.permissions;
-            } else if (Array.isArray(data.user.role?.permissions)) {
-              perms = data.user.role.permissions
-                .map((p: any) => p.permission?.action || p.action)
-                .filter(Boolean);
-            }
-            setPermissions(perms);
-          }
-        })
-        .catch(() => {});
+      syncFromServer();
     }
-  }, [role, permissions.length]);
+  }, [role, permissions.length, syncFromServer]);
+
+  useEffect(() => {
+    const handleAuthChanged = () => {
+      syncFromServer();
+    };
+    window.addEventListener('educare:auth-changed', handleAuthChanged);
+    return () => window.removeEventListener('educare:auth-changed', handleAuthChanged);
+  }, [syncFromServer]);
 
   const hasPermission = useCallback(
     (moduleKey: string): boolean => {
