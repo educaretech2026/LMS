@@ -19,6 +19,41 @@ export class StudentsService implements OnModuleInit {
     private redisService: RedisService,
   ) {}
 
+  /**
+   * Resolves a TargetTrack by id or case-insensitive name so invalid or name-based
+   * track values never trigger an enrollments_trackId_fkey foreign key violation.
+   */
+  private async resolveTargetTrack(
+    prismaClient: any,
+    rawTrackId?: string | null,
+  ): Promise<{ id: string | null; name: string }> {
+    const trimmed = typeof rawTrackId === 'string' ? rawTrackId.trim() : '';
+    if (!trimmed) {
+      return { id: null, name: '' };
+    }
+
+    const byId = await prismaClient.targetTrack.findUnique({
+      where: { id: trimmed },
+      select: { id: true, name: true },
+    });
+    if (byId) {
+      return { id: byId.id, name: byId.name || '' };
+    }
+
+    if (typeof prismaClient.targetTrack.findFirst === 'function') {
+      const byName = await prismaClient.targetTrack.findFirst({
+        where: { name: { equals: trimmed, mode: 'insensitive' } },
+        select: { id: true, name: true },
+      });
+      if (byName) {
+        return { id: byName.id, name: byName.name || '' };
+      }
+    }
+
+    this.logger.warn(`Ignoring unknown target track reference "${trimmed}" to avoid FK constraint failure`);
+    return { id: null, name: '' };
+  }
+
   async onModuleInit() {
     try {
       // Self-healing migration: sanitize any legacy student admissionNo containing an email address or autofill string
@@ -332,25 +367,18 @@ export class StudentsService implements OnModuleInit {
         const isEmailOrAutofill = rawAdmNo.includes('@') || /admin/i.test(rawAdmNo) || /educare/i.test(rawAdmNo);
         const isValidAdmissionNo = rawAdmNo !== '' && rawAdmNo !== 'ADM-999' && !isEmailOrAutofill;
 
+        const resolvedTrack = await this.resolveTargetTrack(prisma, data.trackId);
+
         let admissionNo = rawAdmNo;
         if (!isValidAdmissionNo) {
-          let trackName = '';
-          if (data.trackId) {
-            const t = await prisma.targetTrack.findUnique({
-              where: { id: data.trackId },
-              select: { name: true },
-            });
-            if (t) trackName = t.name;
-          }
-
           const generated = await this.generateNextAdmissionNo(
             {
               centreId: centre.id,
               centreName: centre.name,
               academicYearId: year.id,
               academicYearName: year.name,
-              trackId: data.trackId,
-              trackName,
+              trackId: resolvedTrack.id || undefined,
+              trackName: resolvedTrack.name,
               standardId: standard.id,
               standardName: standard.name,
               batchId: batch.id,
@@ -379,7 +407,7 @@ export class StudentsService implements OnModuleInit {
           data: {
             studentProfileId: profile.id,
             batchId: batch.id,
-            trackId: data.trackId || null,
+            trackId: resolvedTrack.id,
             ...(data.subjectIds && data.subjectIds.length > 0 && {
                subjects: { connect: data.subjectIds.map((id: string) => ({ id })) }
             })
@@ -729,11 +757,13 @@ export class StudentsService implements OnModuleInit {
       });
 
       if (batch || data.trackId !== undefined || data.subjectIds !== undefined) {
+        const resolvedUpdateTrack =
+          data.trackId !== undefined ? await this.resolveTargetTrack(prisma, data.trackId) : null;
         const enrollment = await prisma.enrollment.findFirst({ where: { studentProfileId: id } });
         if (enrollment) {
           const updateData: any = {};
           if (batch) updateData.batchId = batch.id;
-          if (data.trackId !== undefined) updateData.trackId = data.trackId || null;
+          if (resolvedUpdateTrack !== null) updateData.trackId = resolvedUpdateTrack.id;
           if (data.subjectIds !== undefined) {
             updateData.subjects = {
               set: data.subjectIds.map((id: string) => ({ id }))
@@ -749,7 +779,7 @@ export class StudentsService implements OnModuleInit {
             data: {
               studentProfileId: id,
               batchId: batch.id,
-              trackId: data.trackId || null,
+              trackId: resolvedUpdateTrack?.id || null,
               ...(data.subjectIds && data.subjectIds.length > 0 ? {
                 subjects: {
                   connect: data.subjectIds.map((id: string) => ({ id }))

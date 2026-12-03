@@ -596,6 +596,17 @@ function AddStudentModal({ student, onClose, onSave }: { student: Student | null
     fetchApi("/setup/batches").then(d => setApiBatches(Array.isArray(d) ? d : [])).catch(console.error);
   }, []);
 
+  // Resolve targetTrack if pre-filled with a track/course name (e.g. from Enquiry conversion)
+  useEffect(() => {
+    if (!targetTrack || apiTracks.length === 0) return;
+    if (apiTracks.some((t) => t.id === targetTrack)) return;
+
+    const matchedByName = apiTracks.find(
+      (t) => t.name?.trim().toLowerCase() === targetTrack.trim().toLowerCase()
+    );
+    setTargetTrack(matchedByName ? matchedByName.id : "");
+  }, [apiTracks, targetTrack]);
+
   // Filter batches by selected criteria if available
   const matchingBatches = useMemo(() => {
     return apiBatches.filter(b => {
@@ -1204,9 +1215,13 @@ function AddStudentModal({ student, onClose, onSave }: { student: Student | null
             <button 
               onClick={() => {
                 if (activeTab === "Payments" || isEditing) {
-                  // Validate Target Track
-                  if (!targetTrack) {
-                    alert("Please select a Target Audience (Tuition/Entrance/Both)");
+                  // Validate Target Track against known tracks
+                  const validTrack =
+                    apiTracks.length === 0
+                      ? Boolean(targetTrack)
+                      : apiTracks.some((t) => t.id === targetTrack);
+                  if (!validTrack) {
+                    alert("Please select a valid Target Track (Tuition/Entrance/Both) on the Admission tab.");
                     return;
                   }
 
