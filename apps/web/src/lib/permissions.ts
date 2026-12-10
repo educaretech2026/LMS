@@ -189,6 +189,7 @@ export const ROUTE_PERMISSION_MAP: Record<string, string> = {
   '/assignments': 'ASSIGNMENTS',
   '/doubts': 'DOUBTS',
   '/live-class': 'LIVE_CLASSES',
+  '/staff-meetings': 'LIVE_CLASSES',
   '/fee': 'FEES',
   '/exam': 'EXAMS',
   '/estudy': 'ESTUDY',

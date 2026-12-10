@@ -218,6 +218,34 @@ function ContentDrawer({
                        mat.type === "LINK" ? <><ExternalLink className="h-3 w-3" /> Open</> :
                        <><Download className="h-3 w-3" /> Download</>}
                     </button>
+                    {!isExam && role !== 'STUDENT' && role !== 'PUBLIC_LEARNER' && isVideo && !ytId && (
+                      <button
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          try {
+                            const res = await fetchApi<{ downloadUrl: string; fileName?: string }>(
+                              `/study-materials/${mat.id}/download-url`
+                            );
+                            if (res?.downloadUrl) {
+                              const a = document.createElement("a");
+                              a.href = res.downloadUrl;
+                              a.download = res.fileName || `${mat.title || "video"}.mp4`;
+                              a.target = "_blank";
+                              a.rel = "noopener noreferrer";
+                              document.body.appendChild(a);
+                              a.click();
+                              a.remove();
+                            }
+                          } catch (err: any) {
+                            alert(err?.message || "Failed to download video.");
+                          }
+                        }}
+                        className="ml-2 shrink-0 p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                        title="Download video"
+                      >
+                        <Download className="h-4 w-4" />
+                      </button>
+                    )}
                     {!isExam && role !== 'STUDENT' && (
                       <button
                         onClick={(e) => { e.stopPropagation(); handleDelete(item.id); }}

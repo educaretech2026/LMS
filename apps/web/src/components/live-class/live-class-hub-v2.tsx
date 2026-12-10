@@ -60,7 +60,7 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
   const [showHostWebinar, setShowHostWebinar] = useState(false);
   const [selectedRegistrationsClass, setSelectedRegistrationsClass] = useState<ApiLiveClass | null>(null);
   const [selectedAttachmentsClass, setSelectedAttachmentsClass] = useState<ApiLiveClass | null>(null);
-  const [playingRecording, setPlayingRecording] = useState<{ url: string; title: string } | null>(null);
+  const [playingRecording, setPlayingRecording] = useState<{ id?: string; url: string; title: string } | null>(null);
   const [uploadModalClass, setUploadModalClass] = useState<ApiLiveClass | null>(null);
   const [uploadModalFile, setUploadModalFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -171,6 +171,26 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
       setClasses(prev => prev.map(c => c.id === cls.id ? { ...c, isRecordingReleased: nextReleased } : c));
     } catch (e: any) {
       alert(`Failed to update recording release status: ${e?.message || e}`);
+    }
+  };
+
+  const handleDownloadRecording = async (classId: string, title?: string) => {
+    try {
+      const res = await fetchApi<{ downloadUrl: string; fileName?: string }>(
+        `/live-class/${classId}/recording/download-url`
+      );
+      if (res?.downloadUrl) {
+        const a = document.createElement("a");
+        a.href = res.downloadUrl;
+        a.download = res.fileName || `${title || "live-class-recording"}.mp4`;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+    } catch (e: any) {
+      alert(`Failed to download recording: ${e?.message || e}`);
     }
   };
 
@@ -528,7 +548,8 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
                 onDelete={handleDelete}
                 onViewRegistrations={() => setSelectedRegistrationsClass(cls)}
                 onManageAttachments={() => setSelectedAttachmentsClass(cls)}
-                onWatchRecording={cls.recordingUrl ? () => setPlayingRecording({ url: cls.recordingUrl!, title: cls.title }) : undefined}
+                onWatchRecording={cls.recordingUrl ? () => setPlayingRecording({ id: cls.id, url: cls.recordingUrl!, title: cls.title }) : undefined}
+                onDownloadRecording={isStaff && cls.recordingUrl ? () => handleDownloadRecording(cls.id, cls.title) : undefined}
                 onUploadRecording={isStaff ? () => handleTriggerUpload(cls) : undefined}
                 onToggleReleaseRecording={isStaff ? () => handleToggleReleaseRecording(cls) : undefined}
               />
@@ -611,6 +632,11 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
             url: playingRecording.url,
             title: playingRecording.title,
           }}
+          onDownload={
+            isStaff && playingRecording.id
+              ? () => handleDownloadRecording(playingRecording.id!, playingRecording.title)
+              : undefined
+          }
           onClose={() => setPlayingRecording(null)}
         />
       )}
@@ -628,6 +654,7 @@ function ClassSessionCard({
   onViewRegistrations,
   onManageAttachments,
   onWatchRecording,
+  onDownloadRecording,
   onUploadRecording,
   onToggleReleaseRecording,
 }: {
@@ -639,6 +666,7 @@ function ClassSessionCard({
   onViewRegistrations: () => void;
   onManageAttachments: () => void;
   onWatchRecording?: () => void;
+  onDownloadRecording?: () => void;
   onUploadRecording?: () => void;
   onToggleReleaseRecording?: () => void;
 }) {
@@ -906,6 +934,22 @@ function ClassSessionCard({
                   >
                     <Play size={12} className="fill-white" />
                     <span>{isStaff && !cls.isRecordingReleased ? "Preview Replay" : "Watch Replay"}</span>
+                  </button>
+                )}
+
+                {/* Staff Download Recording Button */}
+                {isStaff && onDownloadRecording && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDownloadRecording();
+                    }}
+                    className="inline-flex items-center justify-center gap-1 py-2 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 hover:border-indigo-200 text-xs font-bold transition-all active:scale-[0.98] cursor-pointer shrink-0"
+                    title="Download Recording Video"
+                  >
+                    <Download size={12} />
+                    <span className="hidden sm:inline">Download</span>
                   </button>
                 )}
 

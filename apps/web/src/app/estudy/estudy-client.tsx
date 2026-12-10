@@ -368,6 +368,33 @@ export function EStudyClient({ initialMaterials }: { initialMaterials: Material[
                                 })()}
                                 {!isStudent && (
                                   <>
+                                    {(m.type === "VIDEO" || isVideoUrl(m.url)) && !getYouTubeId(m.url) && m.id && (
+                                      <button
+                                        onClick={async () => {
+                                          try {
+                                            const res = await fetchApi<{ downloadUrl: string; fileName?: string }>(
+                                              `/study-materials/${m.id}/download-url`
+                                            );
+                                            if (res?.downloadUrl) {
+                                              const a = document.createElement("a");
+                                              a.href = res.downloadUrl;
+                                              a.download = res.fileName || `${m.title || "video"}.mp4`;
+                                              a.target = "_blank";
+                                              a.rel = "noopener noreferrer";
+                                              document.body.appendChild(a);
+                                              a.click();
+                                              a.remove();
+                                            }
+                                          } catch (err: any) {
+                                            alert(err?.message || "Failed to download video.");
+                                          }
+                                        }}
+                                        className="p-1.5 text-text-muted hover:text-brand-blue hover:bg-brand-blue/10 rounded-lg transition-colors"
+                                        title="Download video"
+                                      >
+                                        <Download className="h-4 w-4" />
+                                      </button>
+                                    )}
                                     <button
                                       onClick={() => setEditingMaterial(m)}
                                       className="p-1.5 text-text-muted hover:text-brand-blue hover:bg-brand-blue/10 rounded-lg transition-colors"

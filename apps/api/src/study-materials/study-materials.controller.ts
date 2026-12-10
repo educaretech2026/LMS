@@ -1,4 +1,5 @@
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards, Req, HttpException, HttpStatus } from '@nestjs/common';
+import * as path from 'path';
 import { StudyMaterialService } from './study-materials.service';
 import { StorageService } from '../storage/storage.service';
 import { CloudflareService } from '../cloudflare/cloudflare.service';
@@ -125,6 +126,39 @@ export class StudyMaterialController {
 
     const result = await this.storageService.getPresignedDownloadUrl(material.url, 7200);
     return { playUrl: result.downloadUrl };
+  }
+
+  @Get(':id/download-url')
+  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER')
+  async getDownloadUrl(@Param('id') id: string, @Req() req: any) {
+    const material = await this.studyMaterialService.getById(id, req.user);
+    if (!material) {
+      throw new HttpException('Material not found', HttpStatus.NOT_FOUND);
+    }
+
+    if (!material.url) {
+      throw new HttpException('Invalid video URL', HttpStatus.BAD_REQUEST);
+    }
+
+    if (material.url.includes('youtube.com') || material.url.includes('youtu.be')) {
+      throw new HttpException('External YouTube links cannot be downloaded directly', HttpStatus.BAD_REQUEST);
+    }
+
+    const safeTitle = (material.title || 'study-video')
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^-|-$/g, '') || 'study-video';
+    const ext = path.extname(material.url.split('?')[0]) || '.mp4';
+    const fileName = `${safeTitle}${ext}`;
+
+    try {
+      const result = await this.storageService.getPresignedDownloadUrl(material.url, 7200, {
+        download: true,
+        filename: fileName,
+      });
+      return { downloadUrl: result.downloadUrl, fileName };
+    } catch {
+      return { downloadUrl: material.url, fileName };
+    }
   }
 }
 

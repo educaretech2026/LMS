@@ -482,8 +482,13 @@ export class StorageService {
    * Generates a pre-signed GET URL for secure video streaming/downloading.
    * @param objectKey The key of the object in R2
    * @param expiresIn Seconds until the link expires
+   * @param options Optional download disposition and filename overrides
    */
-  async getPresignedDownloadUrl(objectKey: string, expiresIn: number = 7200) {
+  async getPresignedDownloadUrl(
+    objectKey: string,
+    expiresIn: number = 7200,
+    options?: { download?: boolean; filename?: string },
+  ) {
     const config = this.getConfig();
     if (!config.isConfigured) {
       throw new HttpException('Storage is not configured on the server.', HttpStatus.INTERNAL_SERVER_ERROR);
@@ -494,9 +499,14 @@ export class StorageService {
       throw new BadRequestException('Invalid or unmanaged storage object key.');
     }
 
+    const sanitizedFilename = (options?.filename || path.basename(validatedKey) || 'video.mp4').replace(/["\r\n]/g, '_');
+
     const command = new GetObjectCommand({
       Bucket: config.bucketName,
       Key: validatedKey,
+      ...(options?.download
+        ? { ResponseContentDisposition: `attachment; filename="${sanitizedFilename}"` }
+        : {}),
     });
 
     try {

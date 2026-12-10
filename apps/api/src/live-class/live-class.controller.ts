@@ -30,6 +30,18 @@ export class LiveClassController {
     return this.liveClassService.getStats(req.user);
   }
 
+  @Get('staff-meetings')
+  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER')
+  getStaffMeetings(@Req() req: any): Promise<any> {
+    return this.liveClassService.getStaffMeetings(req.user);
+  }
+
+  @Post('staff-meetings')
+  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER')
+  createStaffMeeting(@Body() data: any, @Req() req: any): Promise<any> {
+    return this.liveClassService.createStaffMeeting(data, req.user);
+  }
+
   // LiveKit Token Endpoint: generates a signed JWT room token for in-app classroom
   @Get('token')
   @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER', 'STUDENT', 'PUBLIC_LEARNER')
@@ -358,6 +370,12 @@ export class LiveClassController {
     const rawBody = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body);
     const authHeader = req.headers['authorization'] || '';
     return this.liveClassService.handleLiveKitWebhook(rawBody, authHeader);
+  }
+
+  @Get(':id/recording/download-url')
+  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER')
+  getRecordingDownloadUrl(@Param('id') id: string, @Req() req: any): Promise<any> {
+    return this.liveClassService.getRecordingDownloadUrl(id, req.user);
   }
 
   @Get(':id/recording')

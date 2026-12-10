@@ -59,6 +59,7 @@ const mainNav: NavItem[] = [
 
 const managementNav: NavItem[] = [
   { label: "Staff / User", href: "/staff", icon: UserCheck, module: "STAFF" },
+  { label: "Staff Meetings", href: "/staff-meetings", icon: Video, module: "LIVE_CLASSES" },
   { label: "Enquiry / Leads", href: "/enquiry", icon: Headset, module: "ENQUIRY" },
   { label: "Forms", href: "/forms", icon: FileText, module: "FORMS" },
   { label: "SMS", href: "/sms", icon: MessageSquare, module: "SMS" },

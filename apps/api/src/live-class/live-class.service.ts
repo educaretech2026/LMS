@@ -343,6 +343,10 @@ export class LiveClassService implements OnModuleInit {
     return { classTime, durationMs, classEndTime };
   }
 
+  private isStaffOnlyMeeting(cls?: { roomId?: string | null } | null): boolean {
+    return Boolean(cls?.roomId && cls.roomId.startsWith('staff-meeting-'));
+  }
+
   public sanitizeForLearner(cls: any, user?: any): any {
     if (!cls) return cls;
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
@@ -367,7 +371,10 @@ export class LiveClassService implements OnModuleInit {
   async getPublicClasses(): Promise<any[]> {
     try {
       const classes = await this.safeFindMany({
-        where: { isPublic: true },
+        where: {
+          isPublic: true,
+          NOT: { roomId: { startsWith: 'staff-meeting-' } },
+        },
         orderBy: { scheduledAt: 'asc' },
       });
       return classes.map(c => this.sanitizeForLearner(c));
@@ -375,6 +382,100 @@ export class LiveClassService implements OnModuleInit {
       this.logger.error(`getPublicClasses failed: ${err?.message}`);
       return [];
     }
+  }
+
+  async getStaffMeetings(user?: any): Promise<any[]> {
+    const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
+    const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
+
+    if (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER') {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
+
+    const where: any = {
+      roomId: { startsWith: 'staff-meeting-' },
+    };
+
+    if (!isSuperAdmin(user)) {
+      if (normalizedRole === 'TEACHER' && user?.id) {
+        const allowedCentres = getUserCentreIds(user);
+        where.OR = [
+          { teacherId: user.id },
+          { centreId: null },
+          ...(allowedCentres.length > 0 ? [{ centreId: { in: allowedCentres } }] : []),
+        ];
+      } else {
+        try {
+          const allowedCentres = getAuthorizedCentreIds(user);
+          where.OR = [
+            { centreId: { in: allowedCentres } },
+            { centreId: null },
+          ];
+        } catch {
+          return [];
+        }
+      }
+    }
+
+    return await this.safeFindMany({
+      where,
+      orderBy: { scheduledAt: 'desc' },
+    });
+  }
+
+  async createStaffMeeting(
+    data: {
+      title: string;
+      subject?: string;
+      teacherName?: string;
+      scheduledAt?: string;
+      duration?: number;
+      description?: string;
+      centreId?: string;
+      startNow?: boolean;
+    },
+    user?: any,
+  ): Promise<any> {
+    const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
+    const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
+
+    if (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER') {
+      throw new ForbiddenException('Access denied: Only staff members can create staff meetings.');
+    }
+
+    let resolvedCentreId = data.centreId || null;
+    if (!isSuperAdmin(user)) {
+      const allowedCentres = getUserCentreIds(user);
+      if (resolvedCentreId) {
+        assertCentreAccess(user, resolvedCentreId);
+      } else if (allowedCentres.length === 1) {
+        resolvedCentreId = allowedCentres[0];
+      }
+    }
+
+    const hostName =
+      data.teacherName?.trim() ||
+      (user?.firstName ? `${user.firstName} ${user.lastName || ''}`.trim() : user?.name || user?.email?.split('@')[0] || 'Staff');
+
+    const roomId = `staff-meeting-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    return await this.prisma.liveClass.create({
+      data: {
+        title: data.title?.trim() || 'Staff Meeting',
+        subject: data.subject?.trim() || 'Staff Meeting',
+        teacherName: hostName,
+        description: data.description?.trim() || null,
+        isPublic: false,
+        status: data.startNow ? 'LIVE' : 'SCHEDULED',
+        scheduledAt: data.scheduledAt ? new Date(data.scheduledAt) : new Date(),
+        duration: Number(data.duration) || 60,
+        roomId,
+        deliveryProvider: 'LIVEKIT',
+        teacherId: user?.id || null,
+        centreId: resolvedCentreId,
+      },
+      select: SAFE_LIVE_CLASS_SELECT,
+    });
   }
 
   async getAll(user?: any): Promise<any> {
@@ -388,7 +489,10 @@ export class LiveClassService implements OnModuleInit {
 
       if (normalizedRole === 'PUBLIC_LEARNER') {
         const classes = await this.safeFindMany({
-          where: { isPublic: true },
+          where: {
+            isPublic: true,
+            NOT: { roomId: { startsWith: 'staff-meeting-' } },
+          },
           orderBy: { scheduledAt: 'asc' },
         });
 
@@ -418,7 +522,10 @@ export class LiveClassService implements OnModuleInit {
 
         if (!profile || !profile.enrollments || profile.enrollments.length === 0) {
           const publicClasses = await this.safeFindMany({
-            where: { isPublic: true },
+            where: {
+              isPublic: true,
+              NOT: { roomId: { startsWith: 'staff-meeting-' } },
+            },
             orderBy: { scheduledAt: 'asc' },
           });
           return publicClasses.map(c => this.sanitizeForLearner(c, user));
@@ -435,6 +542,7 @@ export class LiveClassService implements OnModuleInit {
 
         const classes = await this.safeFindMany({
           where: {
+            NOT: { roomId: { startsWith: 'staff-meeting-' } },
             OR: [
               { AND: andConditions },
               { isPublic: true },
@@ -456,7 +564,9 @@ export class LiveClassService implements OnModuleInit {
         });
       }
 
-      const where: any = {};
+      const where: any = {
+        NOT: { roomId: { startsWith: 'staff-meeting-' } },
+      };
       if (user && !isSuperAdmin(user)) {
         if (normalizedRole === 'TEACHER' && user?.id) {
           const allowedCentres = getUserCentreIds(user);
@@ -498,6 +608,10 @@ export class LiveClassService implements OnModuleInit {
 
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
     const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
+
+    if (this.isStaffOnlyMeeting(cls) && (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER')) {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
 
     if (normalizedRole === 'PUBLIC_LEARNER') {
       if (!cls.isPublic) {
@@ -719,6 +833,10 @@ export class LiveClassService implements OnModuleInit {
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
     const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
 
+    if (this.isStaffOnlyMeeting(cls) && (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER')) {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
+
     if (user && !isSuperAdmin(user)) {
       if (cls.centreId) {
         assertCentreAccess(user, cls.centreId);
@@ -784,6 +902,10 @@ export class LiveClassService implements OnModuleInit {
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
     const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
 
+    if (this.isStaffOnlyMeeting(cls) && (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER')) {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
+
     if (user && !isSuperAdmin(user)) {
       if (cls.centreId) {
         assertCentreAccess(user, cls.centreId);
@@ -824,6 +946,10 @@ export class LiveClassService implements OnModuleInit {
 
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
     const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
+
+    if (this.isStaffOnlyMeeting(cls) && (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER')) {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
 
     if (user && !isSuperAdmin(user)) {
       if (cls.centreId) {
@@ -905,7 +1031,9 @@ export class LiveClassService implements OnModuleInit {
         return { total, live };
       }
 
-      const where: any = {};
+      const where: any = {
+        NOT: { roomId: { startsWith: 'staff-meeting-' } },
+      };
       if (user && !isSuperAdmin(user)) {
         if (normalizedRole === 'TEACHER' && user?.id) {
           const allowedCentres = getUserCentreIds(user);
@@ -1384,6 +1512,10 @@ export class LiveClassService implements OnModuleInit {
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
     const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
 
+    if (this.isStaffOnlyMeeting(cls) && (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER')) {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
+
     let isHost = false;
     let canPublish = true;
     let canSubscribe = true;
@@ -1420,7 +1552,7 @@ export class LiveClassService implements OnModuleInit {
         (cls.teacherName.toLowerCase().includes(userFullName) || userFullName.includes(cls.teacherName.toLowerCase()))
       );
 
-      const canHost = isAssigned || isSubstitute || isCreator || isNameMatch || cls.isPublic || !cls.teacherId || isSuperAdmin(user);
+      const canHost = isAssigned || isSubstitute || isCreator || isNameMatch || cls.isPublic || !cls.teacherId || isSuperAdmin(user) || this.isStaffOnlyMeeting(cls);
 
       if (canHost) {
         isHost = true;
@@ -1761,6 +1893,10 @@ export class LiveClassService implements OnModuleInit {
 
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
     const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
+
+    if (this.isStaffOnlyMeeting(cls) && (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER')) {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
 
     const isSuper = isSuperAdmin(user);
     const isCreator = Boolean(cls.createdById && cls.createdById === user?.id);
@@ -2109,6 +2245,10 @@ export class LiveClassService implements OnModuleInit {
 
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
     const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
+
+    if (this.isStaffOnlyMeeting(cls) && (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER')) {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
     const isTeacher = ['SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER'].includes(normalizedRole);
 
     if (!isTeacher) {
@@ -2142,6 +2282,10 @@ export class LiveClassService implements OnModuleInit {
 
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
     const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
+
+    if (this.isStaffOnlyMeeting(cls) && (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER')) {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
     const isAssigned = Boolean(cls.teacherId && cls.teacherId === user?.id);
     const isSubstitute = Boolean(cls.substituteTeacherId && cls.substituteTeacherId === user?.id);
     const isCentreAdmin = normalizedRole === 'CENTRE_ADMIN' && (!cls.centreId || getAuthorizedCentreIds(user).includes(cls.centreId));
@@ -2241,6 +2385,10 @@ export class LiveClassService implements OnModuleInit {
 
     const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
     const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
+
+    if (this.isStaffOnlyMeeting(cls) && (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER')) {
+      throw new ForbiddenException('Access denied: Staff meetings are restricted to staff members only.');
+    }
     const isAssigned = Boolean(cls.teacherId && cls.teacherId === user?.id);
     const isSubstitute = Boolean(cls.substituteTeacherId && cls.substituteTeacherId === user?.id);
     const isCentreAdmin = normalizedRole === 'CENTRE_ADMIN' && (!cls.centreId || getAuthorizedCentreIds(user).includes(cls.centreId));
@@ -2565,6 +2713,33 @@ export class LiveClassService implements OnModuleInit {
       if (e instanceof NotFoundException || e instanceof ForbiddenException) throw e;
       return null;
     }
+  }
+
+  async getRecordingDownloadUrl(classId: string, user?: any): Promise<{ downloadUrl: string; fileName: string }> {
+    const cls = await this.getRecording(classId, user);
+    if (!cls?.recordingUrl) {
+      throw new NotFoundException('No recording is available for this class.');
+    }
+
+    const safeTitle = (cls.title || 'live-class-recording')
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^-|-$/g, '') || 'live-class-recording';
+    const ext = path.extname(cls.recordingUrl.split('?')[0]) || '.mp4';
+    const fileName = `${safeTitle}${ext}`;
+
+    if (this.storageService) {
+      try {
+        const res = await this.storageService.getPresignedDownloadUrl(cls.recordingUrl, 7200, {
+          download: true,
+          filename: fileName,
+        });
+        return { downloadUrl: res.downloadUrl, fileName };
+      } catch {
+        // Fallback for external/direct URLs not stored in R2
+      }
+    }
+
+    return { downloadUrl: cls.recordingUrl, fileName };
   }
 
   // ── RESILIENT RAISED HANDS PERSISTENCE & MULTI-DEVICE SYNC ──

@@ -17,6 +17,7 @@ import {
   Film,
   Sparkles,
   ArrowLeft,
+  Download,
 } from "lucide-react";
 import { fetchApi } from "@/lib/api";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -68,11 +69,16 @@ function formatPlayerTime(seconds: number): string {
 export function VideoPlayerModal({
   video,
   onClose,
+  onDownload,
 }: {
   video: VideoItem;
   onClose: () => void;
+  onDownload?: () => void | Promise<void>;
 }) {
   const { role } = useAuth();
+  const normalizedRole = role ? role.toUpperCase().replace(/\s+/g, "_") : "";
+  const isStaff = Boolean(normalizedRole && ["SUPER_ADMIN", "CENTRE_ADMIN", "TEACHER", "ADMIN"].includes(normalizedRole));
+  const [downloading, setDownloading] = useState(false);
   const [playUrl, setPlayUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -415,6 +421,45 @@ export function VideoPlayerModal({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {isStaff && !isIframe && (onDownload || video.id) && (
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={async () => {
+                if (downloading) return;
+                setDownloading(true);
+                try {
+                  if (onDownload) {
+                    await onDownload();
+                  } else if (video.id) {
+                    const res = await fetchApi<{ downloadUrl: string; fileName?: string }>(
+                      `/study-materials/${video.id}/download-url`
+                    );
+                    if (res?.downloadUrl) {
+                      const a = document.createElement("a");
+                      a.href = res.downloadUrl;
+                      a.download = res.fileName || `${video.title || "video"}.mp4`;
+                      a.target = "_blank";
+                      a.rel = "noopener noreferrer";
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                    }
+                  }
+                } catch (err: any) {
+                  alert(err?.message || "Failed to download video.");
+                } finally {
+                  setDownloading(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50"
+              title="Download Video"
+            >
+              {downloading ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+              <span className="hidden sm:inline">{downloading ? "Preparing..." : "Download"}</span>
+            </button>
+          )}
+
           <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-[11px] text-white/70 font-mono">
             <Film size={12} className="text-purple-400" />
             <span>Theater Mode</span>
