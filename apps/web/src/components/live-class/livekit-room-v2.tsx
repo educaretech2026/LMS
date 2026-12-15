@@ -580,6 +580,7 @@ export function LiveKitClassRoomV2({
   const recordingMicStreamRef = useRef<MediaStream | null>(null);
   const recordingAudioCtxRef = useRef<AudioContext | null>(null);
   const recordingTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const recordingCleanupRef = useRef<(() => void) | null>(null);
   const recordingDurationRef = useRef<number>(0);
   recordingDurationRef.current = recordingDuration;
 
@@ -619,6 +620,8 @@ export function LiveKitClassRoomV2({
       if (recordingTimerRef.current) {
         clearInterval(recordingTimerRef.current);
       }
+      recordingCleanupRef.current?.();
+      recordingCleanupRef.current = null;
     };
   }, []);
 
@@ -630,34 +633,197 @@ export function LiveKitClassRoomV2({
     const isAndroid = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
     const isTabletOrMobile = isAppleMobileOrTablet || isAndroid;
 
-    // Adaptive stream acquisition across Desktop, iPadOS, iOS, Android, and all browsers
+    // Adaptive stream acquisition: Dedicated Presenter + Presentation Compositor (Screen/Slides/Board + Presenter Camera only)
     const acquireStream = async (): Promise<{ stream: MediaStream; micStream: MediaStream | null }> => {
       let captureStream: MediaStream | null = null;
       let micStream: MediaStream | null = null;
 
-      // 0. Direct screen share track capture (pure screen feed without browser borders or LMS UI)
+      // 0. Dedicated Presenter + Presentation Stage Compositor (excludes students, chat, sidebars, and UI chrome)
       const room = (window as any).__lk_room;
-      if (room) {
-        const localScreenPub = room.localParticipant?.getTrackPublication(Track.Source.ScreenShare);
-        if (localScreenPub?.track?.mediaStreamTrack && localScreenPub.track.mediaStreamTrack.readyState === "live") {
-          try {
-            captureStream = new MediaStream([localScreenPub.track.mediaStreamTrack.clone()]);
-          } catch (e) {
-            console.warn("Direct local screen track clone failed:", e);
-          }
-        }
-        if (!captureStream && room.remoteParticipants) {
+      const getScreenMediaTrack = (): MediaStreamTrack | null => {
+        if (!room) return null;
+        const localScreen = room.localParticipant?.getTrackPublication(Track.Source.ScreenShare)?.track?.mediaStreamTrack;
+        if (localScreen && localScreen.readyState === "live") return localScreen;
+        if (room.remoteParticipants) {
           for (const p of room.remoteParticipants.values()) {
             const pub = p.getTrackPublication(Track.Source.ScreenShare);
             if (pub?.track?.mediaStreamTrack && pub.track.mediaStreamTrack.readyState === "live") {
-              try {
-                captureStream = new MediaStream([pub.track.mediaStreamTrack.clone()]);
-                break;
-              } catch (e) {
-                console.warn("Direct remote screen track clone failed:", e);
-              }
+              return pub.track.mediaStreamTrack;
             }
           }
+        }
+        return null;
+      };
+
+      const getPresenterCamTrack = (): MediaStreamTrack | null => {
+        if (!room) return null;
+        if (isTeacher) {
+          const localCam = room.localParticipant?.getTrackPublication(Track.Source.Camera)?.track?.mediaStreamTrack;
+          if (localCam && localCam.readyState === "live") return localCam;
+        }
+        if (room.remoteParticipants) {
+          for (const p of room.remoteParticipants.values()) {
+            try {
+              const meta = JSON.parse(p.metadata || "{}");
+              const pRole = String(meta.role || "").toUpperCase();
+              if (meta.isHost || ["TEACHER", "SUPER_ADMIN", "CENTRE_ADMIN", "ADMIN", "PRESENTER"].includes(pRole)) {
+                const pub = p.getTrackPublication(Track.Source.Camera);
+                if (pub?.track?.mediaStreamTrack && pub.track.mediaStreamTrack.readyState === "live") {
+                  return pub.track.mediaStreamTrack;
+                }
+              }
+            } catch {}
+          }
+        }
+        return null;
+      };
+
+      const hasPresentationOrCam =
+        Boolean(getScreenMediaTrack()) ||
+        Boolean(getPresenterCamTrack()) ||
+        stageMode === "slides" ||
+        stageMode === "whiteboard";
+
+      if (hasPresentationOrCam && typeof document !== "undefined") {
+        try {
+          const compCanvas = document.createElement("canvas");
+          compCanvas.width = 1920;
+          compCanvas.height = 1080;
+          const ctx = compCanvas.getContext("2d");
+
+          if (ctx && typeof (compCanvas as any).captureStream === "function") {
+            const screenVideo = document.createElement("video");
+            screenVideo.muted = true;
+            screenVideo.playsInline = true;
+            screenVideo.autoplay = true;
+
+            const camVideo = document.createElement("video");
+            camVideo.muted = true;
+            camVideo.playsInline = true;
+            camVideo.autoplay = true;
+
+            let boundScreenTrackId: string | null = null;
+            let boundCamTrackId: string | null = null;
+
+            const drawAspectFit = (
+              source: CanvasImageSource,
+              srcW: number,
+              srcH: number,
+              dx: number,
+              dy: number,
+              dw: number,
+              dh: number
+            ) => {
+              if (!srcW || !srcH) return;
+              const scale = Math.min(dw / srcW, dh / srcH);
+              const w = srcW * scale;
+              const h = srcH * scale;
+              const x = dx + (dw - w) / 2;
+              const y = dy + (dh - h) / 2;
+              ctx.drawImage(source, x, y, w, h);
+            };
+
+            const drawFrame = () => {
+              const W = compCanvas.width;
+              const H = compCanvas.height;
+              ctx.fillStyle = "#0a0b10";
+              ctx.fillRect(0, 0, W, H);
+
+              const activeScreen = getScreenMediaTrack();
+              if (activeScreen) {
+                if (boundScreenTrackId !== activeScreen.id) {
+                  boundScreenTrackId = activeScreen.id;
+                  screenVideo.srcObject = new MediaStream([activeScreen]);
+                  screenVideo.play().catch(() => {});
+                }
+              } else if (boundScreenTrackId) {
+                boundScreenTrackId = null;
+                screenVideo.srcObject = null;
+              }
+
+              const activeCam = getPresenterCamTrack();
+              if (activeCam) {
+                if (boundCamTrackId !== activeCam.id) {
+                  boundCamTrackId = activeCam.id;
+                  camVideo.srcObject = new MediaStream([activeCam]);
+                  camVideo.play().catch(() => {});
+                }
+              } else if (boundCamTrackId) {
+                boundCamTrackId = null;
+                camVideo.srcObject = null;
+              }
+
+              let drewPresentation = false;
+
+              // Priority 1: Presented Screen Share
+              if (activeScreen && screenVideo.readyState >= 2 && screenVideo.videoWidth > 0) {
+                drawAspectFit(screenVideo, screenVideo.videoWidth, screenVideo.videoHeight, 0, 0, W, H);
+                drewPresentation = true;
+              } else {
+                // Priority 2: Active Slides or Whiteboard inside #live-classroom-stage
+                const stageEl = document.getElementById("live-classroom-stage");
+                if (stageEl) {
+                  const slideImg = stageEl.querySelector('img[alt="Presentation Slide"]') as HTMLImageElement | null;
+                  const stageCanvases = Array.from(stageEl.querySelectorAll("canvas")) as HTMLCanvasElement[];
+                  const visibleCanvas = stageCanvases.find((c) => c.offsetParent !== null && c.width > 0 && c.height > 0);
+
+                  if (slideImg && slideImg.offsetParent !== null && slideImg.complete && slideImg.naturalWidth > 0) {
+                    drawAspectFit(slideImg, slideImg.naturalWidth, slideImg.naturalHeight, 0, 0, W, H);
+                    if (visibleCanvas) {
+                      drawAspectFit(visibleCanvas, visibleCanvas.width, visibleCanvas.height, 0, 0, W, H);
+                    }
+                    drewPresentation = true;
+                  } else if (visibleCanvas) {
+                    ctx.fillStyle = "#ffffff";
+                    ctx.fillRect(0, 0, W, H);
+                    drawAspectFit(visibleCanvas, visibleCanvas.width, visibleCanvas.height, 0, 0, W, H);
+                    drewPresentation = true;
+                  }
+                }
+              }
+
+              // Draw Presenter / Teacher Camera (PiP overlay when presenting, or full-frame when camera-only)
+              if (activeCam && camVideo.readyState >= 2 && camVideo.videoWidth > 0) {
+                if (drewPresentation) {
+                  const pipW = 360;
+                  const pipH = 202;
+                  const pad = 28;
+                  const px = W - pipW - pad;
+                  const py = H - pipH - pad;
+                  ctx.save();
+                  ctx.beginPath();
+                  ctx.roundRect(px, py, pipW, pipH, 18);
+                  ctx.clip();
+                  ctx.fillStyle = "#12141c";
+                  ctx.fillRect(px, py, pipW, pipH);
+                  drawAspectFit(camVideo, camVideo.videoWidth, camVideo.videoHeight, px, py, pipW, pipH);
+                  ctx.restore();
+                  ctx.strokeStyle = "rgba(255,255,255,0.28)";
+                  ctx.lineWidth = 3;
+                  ctx.beginPath();
+                  ctx.roundRect(px, py, pipW, pipH, 18);
+                  ctx.stroke();
+                } else {
+                  drawAspectFit(camVideo, camVideo.videoWidth, camVideo.videoHeight, 0, 0, W, H);
+                }
+              }
+            };
+
+            drawFrame();
+            const compTimer = setInterval(drawFrame, 1000 / 24);
+            recordingCleanupRef.current = () => {
+              clearInterval(compTimer);
+              screenVideo.srcObject = null;
+              camVideo.srcObject = null;
+            };
+
+            const compStream = (compCanvas as any).captureStream(24) as MediaStream;
+            if (compStream && compStream.getVideoTracks().length > 0) {
+              captureStream = compStream;
+            }
+          }
+        } catch (compErr) {
+          console.warn("Presenter+Screen compositor fallback to displayMedia:", compErr);
         }
       }
 
@@ -900,7 +1066,7 @@ export function LiveKitClassRoomV2({
       }
 
       const recorderOptions: MediaRecorderOptions = {
-        videoBitsPerSecond: 1_200_000,
+        videoBitsPerSecond: 2_500_000,
         audioBitsPerSecond: 96_000,
       };
       if (mimeType) {
@@ -939,6 +1105,8 @@ export function LiveKitClassRoomV2({
           setRecordingDuration(0);
 
           stream.getTracks().forEach((t) => t.stop());
+          recordingCleanupRef.current?.();
+          recordingCleanupRef.current = null;
           recordingMicStreamRef.current?.getTracks().forEach((t) => t.stop());
           recordingMicStreamRef.current = null;
           recordingStreamRef.current = null;
