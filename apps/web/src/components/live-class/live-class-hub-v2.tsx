@@ -1481,20 +1481,11 @@ function ScheduleClassModalV2({
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Duration (Minutes)</label>
-              <select
-                value={duration}
-                onChange={(e) => setDuration(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-              >
-                <option value="30">30 minutes</option>
-                <option value="45">45 minutes</option>
-                <option value="60">60 minutes (1 hour)</option>
-                <option value="90">90 minutes (1.5 hours)</option>
-                <option value="120">120 minutes (2 hours)</option>
-              </select>
-            </div>
+            <DurationLimiterInput
+              label="Time Limit / Duration"
+              value={duration}
+              onChange={setDuration}
+            />
           </div>
 
           {/* Platform Selector */}
@@ -1900,6 +1891,12 @@ function HostWebinarModalV2({
               />
             </div>
           </div>
+
+          <DurationLimiterInput
+            label="Time Limit / Duration"
+            value={duration}
+            onChange={setDuration}
+          />
 
           {/* Delivery Platform Selector */}
           <div>
@@ -2464,6 +2461,77 @@ function AttachmentsModalV2({
   );
 }
 
+const DURATION_PRESETS = ["15", "30", "45", "60", "90", "120", "180"];
+
+function DurationLimiterInput({
+  label,
+  value,
+  onChange,
+  compact = false,
+}: {
+  label?: string;
+  value: string;
+  onChange: (val: string) => void;
+  compact?: boolean;
+}) {
+  const isPreset = DURATION_PRESETS.includes(value);
+  const [customMode, setCustomMode] = useState(!isPreset && value !== "");
+  const showCustom = customMode || (!isPreset && value !== "");
+
+  return (
+    <div>
+      {label && (
+        <label className="block text-xs font-semibold text-slate-700 mb-1">{label}</label>
+      )}
+      <div className="flex items-center gap-2">
+        <select
+          value={showCustom ? "CUSTOM" : value}
+          onChange={(e) => {
+            const next = e.target.value;
+            if (next === "CUSTOM") {
+              setCustomMode(true);
+              if (DURATION_PRESETS.includes(value)) {
+                onChange(value || "60");
+              }
+            } else {
+              setCustomMode(false);
+              onChange(next);
+            }
+          }}
+          className={`${showCustom ? "w-1/2" : "w-full"} ${compact ? "px-2.5 py-2 bg-white" : "px-3 py-2"} text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500`}
+        >
+          <option value="15">15 mins</option>
+          <option value="30">30 mins</option>
+          <option value="45">45 mins</option>
+          <option value="60">60 mins (1 hr)</option>
+          <option value="90">90 mins (1.5 hrs)</option>
+          <option value="120">120 mins (2 hrs)</option>
+          <option value="180">180 mins (3 hrs)</option>
+          <option value="CUSTOM">Custom limit...</option>
+        </select>
+
+        {showCustom && (
+          <div className="relative w-1/2">
+            <input
+              type="number"
+              min={5}
+              max={600}
+              step={5}
+              value={value}
+              onChange={(e) => onChange(e.target.value)}
+              placeholder="Mins"
+              className="w-full pl-2.5 pr-10 py-2 text-xs rounded-xl border border-indigo-300 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 font-semibold text-slate-900"
+            />
+            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400 pointer-events-none">
+              mins
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /* ── Modal: Class Schedule Setup (Recurring Weekly Timetable) ── */
 const WEEKDAYS = [
   { value: 1, label: "Mon" },
@@ -2642,16 +2710,11 @@ function ClassScheduleModalV2({
                 onChange={(e) => setStartTime(e.target.value)}
                 className="px-2.5 py-2 text-xs rounded-xl border border-slate-200 bg-white"
               />
-              <select
+              <DurationLimiterInput
                 value={duration}
-                onChange={(e) => setDuration(e.target.value)}
-                className="px-2.5 py-2 text-xs rounded-xl border border-slate-200 bg-white"
-              >
-                <option value="45">45 mins</option>
-                <option value="60">60 mins</option>
-                <option value="90">90 mins</option>
-                <option value="120">120 mins</option>
-              </select>
+                onChange={setDuration}
+                compact
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">

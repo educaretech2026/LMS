@@ -59,6 +59,8 @@ interface LiveKitRoomV2Props {
   classTitle?: string;
   subject?: string;
   teacherName?: string;
+  durationMinutes?: number;
+  scheduledAt?: string;
   backgroundImageUrl?: string | null;
   isFloatingPiP?: boolean;
   onTogglePiP?: (floating: boolean) => void;
@@ -353,6 +355,8 @@ export function LiveKitClassRoomV2({
   classTitle,
   subject,
   teacherName,
+  durationMinutes,
+  scheduledAt,
   backgroundImageUrl,
   isFloatingPiP,
   onTogglePiP,
@@ -456,6 +460,65 @@ export function LiveKitClassRoomV2({
   const [breakState, setBreakState] = useState<BreakState | null>(null);
   const [networkAlert, setNetworkAlert] = useState<string | null>(null);
   const [isUnexpectedDisconnect, setIsUnexpectedDisconnect] = useState<boolean>(false);
+
+  // Session Time Limiter
+  const [activeTimeLimitMins, setActiveTimeLimitMins] = useState<number>(() =>
+    durationMinutes && durationMinutes > 0 ? durationMinutes : 60
+  );
+  const [showTimeLimiterPopover, setShowTimeLimiterPopover] = useState<boolean>(false);
+  const [customTimeInput, setCustomTimeInput] = useState<string>(() =>
+    String(durationMinutes && durationMinutes > 0 ? durationMinutes : 60)
+  );
+  const mountTimeRef = useRef<number>(Date.now());
+  const sessionBaseTimeMs = useMemo(() => {
+    if (scheduledAt) {
+      const parsed = new Date(scheduledAt).getTime();
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    return mountTimeRef.current;
+  }, [scheduledAt]);
+  const [remainingSec, setRemainingSec] = useState<number>(() =>
+    Math.floor((sessionBaseTimeMs + activeTimeLimitMins * 60_000 - Date.now()) / 1000)
+  );
+
+  useEffect(() => {
+    const updateRemaining = () => {
+      setRemainingSec(Math.floor((sessionBaseTimeMs + activeTimeLimitMins * 60_000 - Date.now()) / 1000));
+    };
+    updateRemaining();
+    const interval = setInterval(updateRemaining, 1000);
+    return () => clearInterval(interval);
+  }, [sessionBaseTimeMs, activeTimeLimitMins]);
+
+  const applyTimeLimit = useCallback(
+    (nextMinsRaw: number) => {
+      const nextMins = Math.max(5, Math.min(600, Math.round(nextMinsRaw)));
+      setActiveTimeLimitMins(nextMins);
+      setCustomTimeInput(String(nextMins));
+      setShowTimeLimiterPopover(false);
+      const room = (window as any).__lk_room;
+      safePublishData(room, { type: "TIME_LIMIT_UPDATE", durationMinutes: nextMins });
+      if (classId) {
+        fetchApi(`/live-class/${classId}`, {
+          method: "PATCH",
+          body: JSON.stringify({ duration: nextMins }),
+          silent: true,
+        }).catch(() => {});
+      }
+    },
+    [classId]
+  );
+
+  const formatCountdown = (totalSeconds: number) => {
+    const isOver = totalSeconds < 0;
+    const abs = Math.abs(totalSeconds);
+    const h = Math.floor(abs / 3600);
+    const m = Math.floor((abs % 3600) / 60);
+    const s = abs % 60;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const clock = h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+    return isOver ? `+${clock} over` : `${clock} left`;
+  };
 
   // Refs
   const studioProcessorRef = useRef<StudioVideoProcessor | null>(null);
@@ -1668,6 +1731,7 @@ export function LiveKitClassRoomV2({
         setNetworkAlert={setNetworkAlert}
         breakStateRef={breakStateRef}
         setBreakState={setBreakState}
+        setActiveTimeLimitMins={setActiveTimeLimitMins}
         onNewChatMessage={(msg: ChatMessage) => {
           const isChatActive = activeSidebarTab === "chat" && isRightPanelOpen && !isImmersed && (typeof window !== "undefined" && window.innerWidth >= 768);
           if (!isChatActive) {
@@ -2057,6 +2121,87 @@ export function LiveKitClassRoomV2({
                     <span>REC PAUSED</span>
                   </div>
                 )}
+
+                {/* Session Time Limiter Pill */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => isTeacher && setShowTimeLimiterPopover((p) => !p)}
+                    className={`flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors ${
+                      remainingSec <= 60
+                        ? "bg-rose-500/20 border-rose-500/40 text-rose-300"
+                        : remainingSec <= 300
+                        ? "bg-amber-500/20 border-amber-500/40 text-amber-300"
+                        : "bg-white/5 border-white/10 text-white/75"
+                    } ${isTeacher ? "hover:bg-white/10 cursor-pointer" : "cursor-default"}`}
+                    title={isTeacher ? `Session time limit: ${activeTimeLimitMins} mins (click to customize)` : `Session time limit: ${activeTimeLimitMins} mins`}
+                  >
+                    <Clock size={11} />
+                    <span>{formatCountdown(remainingSec)}</span>
+                  </button>
+
+                  {isTeacher && showTimeLimiterPopover && (
+                    <div className="absolute left-0 top-full mt-2 w-64 rounded-2xl bg-[#141622]/98 border border-white/15 shadow-2xl p-3 z-50 text-white backdrop-blur-xl">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-[11px] font-bold text-white">Custom Time Limiter</span>
+                        <span className="text-[10px] text-white/50">{activeTimeLimitMins}m total</span>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1 mb-2">
+                        {[30, 45, 60, 90, 120].map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => applyTimeLimit(m)}
+                            className={`py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                              activeTimeLimitMins === m
+                                ? "bg-indigo-600 border-indigo-500 text-white"
+                                : "bg-white/5 border-white/10 text-white/70 hover:bg-white/10"
+                            }`}
+                          >
+                            {m}m
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5 mb-2">
+                        <button
+                          type="button"
+                          onClick={() => applyTimeLimit(activeTimeLimitMins + 10)}
+                          className="flex-1 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold hover:bg-emerald-500/25"
+                        >
+                          +10 mins
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyTimeLimit(activeTimeLimitMins + 15)}
+                          className="flex-1 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold hover:bg-emerald-500/25"
+                        >
+                          +15 mins
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={5}
+                          max={600}
+                          value={customTimeInput}
+                          onChange={(e) => setCustomTimeInput(e.target.value)}
+                          placeholder="Mins"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-indigo-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const val = Number(customTimeInput);
+                            if (!Number.isNaN(val) && val >= 5) applyTimeLimit(val);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold shrink-0"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -5048,6 +5193,7 @@ function ClassroomV2Sync({
   setNetworkAlert,
   breakStateRef,
   setBreakState,
+  setActiveTimeLimitMins,
   onNewChatMessage,
   onNewFileShared,
   onNewHandRaise,
@@ -5213,6 +5359,12 @@ function ClassroomV2Sync({
         } else if (data.type === "WHITEBOARD_PERMISSION") {
           if (!isSenderHost) return;
           setAllowStudentWhiteboardDraw(!!data.allowStudentDraw);
+        } else if (data.type === "TIME_LIMIT_UPDATE") {
+          if (!isSenderHost) return;
+          const nextMins = Number(data.durationMinutes);
+          if (!Number.isNaN(nextMins) && nextMins > 0) {
+            setActiveTimeLimitMins?.(nextMins);
+          }
         } else if (data.type === "SCREEN_ROTATION") {
           if (typeof window !== "undefined") {
             window.dispatchEvent(new CustomEvent("educare:screen-rotation", { detail: { rotation: data.rotation } }));

@@ -223,6 +223,8 @@ export default function LiveClassPage() {
             }
             isWebinar={Boolean(activeLiveRoom.isPublic)}
             classTitle={activeLiveRoom.title}
+            durationMinutes={activeLiveRoom.duration}
+            scheduledAt={activeLiveRoom.scheduledAt}
             subject={activeLiveRoom.subject}
             teacherName={activeLiveRoom.teacherName}
             backgroundImageUrl={activeLiveRoom.backgroundImageUrl || undefined}
