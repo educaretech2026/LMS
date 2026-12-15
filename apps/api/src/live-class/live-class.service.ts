@@ -87,9 +87,150 @@ export class LiveClassService implements OnModuleInit {
         CREATE INDEX IF NOT EXISTS "live_class_registrations_liveClassId_idx" ON "live_class_registrations"("liveClassId");
         CREATE INDEX IF NOT EXISTS "live_class_registrations_email_idx" ON "live_class_registrations"("email");
       `);
-      this.logger.log('Live class registrations table verified.');
+      await this.prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS "live_class_boards" (
+            "id" TEXT NOT NULL,
+            "liveClassId" TEXT NOT NULL,
+            "boardId" TEXT NOT NULL,
+            CONSTRAINT "live_class_boards_pkey" PRIMARY KEY ("id")
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "live_class_boards_class_board_idx" ON "live_class_boards"("liveClassId", "boardId");
+        CREATE TABLE IF NOT EXISTS "live_class_standards" (
+            "id" TEXT NOT NULL,
+            "liveClassId" TEXT NOT NULL,
+            "standardId" TEXT NOT NULL,
+            CONSTRAINT "live_class_standards_pkey" PRIMARY KEY ("id")
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "live_class_standards_class_standard_idx" ON "live_class_standards"("liveClassId", "standardId");
+        CREATE TABLE IF NOT EXISTS "live_class_centres" (
+            "id" TEXT NOT NULL,
+            "liveClassId" TEXT NOT NULL,
+            "centreId" TEXT NOT NULL,
+            CONSTRAINT "live_class_centres_pkey" PRIMARY KEY ("id")
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "live_class_centres_class_centre_idx" ON "live_class_centres"("liveClassId", "centreId");
+        CREATE TABLE IF NOT EXISTS "live_class_batches" (
+            "id" TEXT NOT NULL,
+            "liveClassId" TEXT NOT NULL,
+            "batchId" TEXT NOT NULL,
+            CONSTRAINT "live_class_batches_pkey" PRIMARY KEY ("id")
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "live_class_batches_class_batch_idx" ON "live_class_batches"("liveClassId", "batchId");
+        CREATE TABLE IF NOT EXISTS "live_class_schedules" (
+            "id" TEXT NOT NULL,
+            "title" TEXT NOT NULL,
+            "subject" TEXT NOT NULL,
+            "teacherId" TEXT,
+            "teacherName" TEXT NOT NULL,
+            "dayOfWeek" INTEGER NOT NULL DEFAULT 1,
+            "startTime" TEXT NOT NULL DEFAULT '09:00',
+            "duration" INTEGER NOT NULL DEFAULT 60,
+            "boardIds" TEXT NOT NULL DEFAULT '[]',
+            "standardIds" TEXT NOT NULL DEFAULT '[]',
+            "batchIds" TEXT NOT NULL DEFAULT '[]',
+            "centreIds" TEXT NOT NULL DEFAULT '[]',
+            "isActive" BOOLEAN NOT NULL DEFAULT true,
+            "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT "live_class_schedules_pkey" PRIMARY KEY ("id")
+        );
+      `);
+      this.logger.log('Live class registrations, multi-target & schedule tables verified.');
     } catch (e: any) {
       this.logger.warn(`Could not verify live_class_registrations table: ${e?.message}`);
+    }
+  }
+
+  private async saveClassTargets(
+    liveClassId: string,
+    targets: { boardIds?: string[]; standardIds?: string[]; centreIds?: string[]; batchIds?: string[] },
+  ) {
+    const insertRows = async (table: string, col: string, ids?: string[]) => {
+      if (!Array.isArray(ids)) return;
+      const clean = Array.from(new Set(ids.map((v) => String(v || '').trim()).filter(Boolean)));
+      try {
+        await this.prisma.$executeRawUnsafe(`DELETE FROM "${table}" WHERE "liveClassId" = $1`, liveClassId);
+        for (const targetId of clean) {
+          const rowId = `${liveClassId}_${targetId}`;
+          await this.prisma.$executeRawUnsafe(
+            `INSERT INTO "${table}" ("id", "liveClassId", "${col}") VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+            rowId,
+            liveClassId,
+            targetId,
+          );
+        }
+      } catch (e: any) {
+        this.logger.warn(`Failed syncing ${table}: ${e?.message}`);
+      }
+    };
+
+    await Promise.all([
+      insertRows('live_class_boards', 'boardId', targets.boardIds),
+      insertRows('live_class_standards', 'standardId', targets.standardIds),
+      insertRows('live_class_centres', 'centreId', targets.centreIds),
+      insertRows('live_class_batches', 'batchId', targets.batchIds),
+    ]);
+  }
+
+  private async attachTargetsToClasses(classes: any[]): Promise<any[]> {
+    if (!Array.isArray(classes) || classes.length === 0) return classes;
+    const ids = classes.map((c) => c.id).filter(Boolean);
+    if (ids.length === 0) return classes;
+
+    try {
+      const [boardRows, standardRows, centreRows, batchRows] = (await Promise.all([
+        this.prisma.$queryRawUnsafe(
+          `SELECT lcb."liveClassId", b."id", b."name" FROM "live_class_boards" lcb JOIN "boards" b ON b."id" = lcb."boardId" WHERE lcb."liveClassId" = ANY($1::text[])`,
+          ids,
+        ).catch(() => []),
+        this.prisma.$queryRawUnsafe(
+          `SELECT lcs."liveClassId", s."id", s."name" FROM "live_class_standards" lcs JOIN "standards" s ON s."id" = lcs."standardId" WHERE lcs."liveClassId" = ANY($1::text[])`,
+          ids,
+        ).catch(() => []),
+        this.prisma.$queryRawUnsafe(
+          `SELECT lcc."liveClassId", c."id", c."name" FROM "live_class_centres" lcc JOIN "centres" c ON c."id" = lcc."centreId" WHERE lcc."liveClassId" = ANY($1::text[])`,
+          ids,
+        ).catch(() => []),
+        this.prisma.$queryRawUnsafe(
+          `SELECT lcb."liveClassId", bt."id", bt."name" FROM "live_class_batches" lcb JOIN "batches" bt ON bt."id" = lcb."batchId" WHERE lcb."liveClassId" = ANY($1::text[])`,
+          ids,
+        ).catch(() => []),
+      ])) as any[][];
+
+      const groupBy = (rows: any[]) => {
+        const m = new Map<string, { id: string; name: string }[]>();
+        for (const r of rows || []) {
+          const list = m.get(r.liveClassId) || [];
+          list.push({ id: r.id, name: r.name });
+          m.set(r.liveClassId, list);
+        }
+        return m;
+      };
+
+      const bMap = groupBy(boardRows);
+      const sMap = groupBy(standardRows);
+      const cMap = groupBy(centreRows);
+      const btMap = groupBy(batchRows);
+
+      return classes.map((cls) => {
+        const boards = bMap.get(cls.id) || (cls.board ? [cls.board] : []);
+        const standards = sMap.get(cls.id) || (cls.standard ? [cls.standard] : []);
+        const centres = cMap.get(cls.id) || (cls.centre ? [cls.centre] : []);
+        const batches = btMap.get(cls.id) || [];
+        return {
+          ...cls,
+          boards,
+          standards,
+          centres,
+          batches,
+          boardIds: boards.map((x) => x.id),
+          standardIds: standards.map((x) => x.id),
+          centreIds: centres.map((x) => x.id),
+          batchIds: batches.map((x) => x.id),
+        };
+      });
+    } catch {
+      return classes;
     }
   }
 
@@ -534,21 +675,28 @@ export class LiveClassService implements OnModuleInit {
         const centreIds = profile.enrollments.map(e => e.batch?.centreId).filter(Boolean) as string[];
         const standardIds = profile.enrollments.map(e => e.batch?.standardId).filter(Boolean) as string[];
         const boardIds = profile.enrollments.map(e => e.batch?.boardId).filter(Boolean) as string[];
+        const batchIds = profile.enrollments.map(e => e.batch?.id).filter(Boolean) as string[];
 
-        const andConditions: any[] = [];
-        andConditions.push({ OR: [{ centreId: null }, { centreId: { in: centreIds } }] });
-        andConditions.push({ OR: [{ standardId: null }, { standardId: { in: standardIds } }] });
-        andConditions.push({ OR: [{ boardId: null }, { boardId: { in: boardIds } }] });
-
-        const classes = await this.safeFindMany({
+        const rawClasses = await this.safeFindMany({
           where: {
             NOT: { roomId: { startsWith: 'staff-meeting-' } },
-            OR: [
-              { AND: andConditions },
-              { isPublic: true },
-            ],
           },
           orderBy: { scheduledAt: 'asc' },
+        });
+        const enriched = await this.attachTargetsToClasses(rawClasses);
+        const classes = enriched.filter((c) => {
+          if (c.isPublic) return true;
+          const targetBatches: string[] = c.batchIds || [];
+          if (targetBatches.length > 0) {
+            return targetBatches.some((id) => batchIds.includes(id));
+          }
+          const targetCentres: string[] = c.centreIds?.length ? c.centreIds : (c.centreId ? [c.centreId] : []);
+          const targetStandards: string[] = c.standardIds?.length ? c.standardIds : (c.standardId ? [c.standardId] : []);
+          const targetBoards: string[] = c.boardIds?.length ? c.boardIds : (c.boardId ? [c.boardId] : []);
+          const okCentre = targetCentres.length === 0 || targetCentres.some((id) => centreIds.includes(id));
+          const okStandard = targetStandards.length === 0 || targetStandards.some((id) => standardIds.includes(id));
+          const okBoard = targetBoards.length === 0 || targetBoards.some((id) => boardIds.includes(id));
+          return okCentre && okStandard && okBoard;
         });
 
         // SEC: Protect meeting links & unreleased recordings for students
@@ -591,10 +739,11 @@ export class LiveClassService implements OnModuleInit {
         }
       }
 
-      return await this.safeFindMany({
+      const found = await this.safeFindMany({
         where,
         orderBy: { scheduledAt: 'asc' },
       });
+      return await this.attachTargetsToClasses(found);
     } catch (err: any) {
       this.logger.error(`LiveClassService.getAll unexpected failure: ${err?.message}`, err?.stack);
       return [];
@@ -644,12 +793,25 @@ export class LiveClassService implements OnModuleInit {
       const centreIds = profile?.enrollments?.map(e => e.batch?.centreId).filter(Boolean) || [];
       const standardIds = profile?.enrollments?.map(e => e.batch?.standardId).filter(Boolean) || [];
       const boardIds = profile?.enrollments?.map(e => e.batch?.boardId).filter(Boolean) || [];
+      const batchIds = profile?.enrollments?.map(e => e.batch?.id).filter(Boolean) || [];
 
-      const matchesCentre = !cls.centreId || centreIds.includes(cls.centreId);
-      const matchesStandard = !cls.standardId || standardIds.includes(cls.standardId);
-      const matchesBoard = !cls.boardId || boardIds.includes(cls.boardId);
+      const [enrichedCls] = await this.attachTargetsToClasses([cls]);
+      const targetBatches: string[] = enrichedCls?.batchIds || [];
+      const targetCentres: string[] = enrichedCls?.centreIds?.length ? enrichedCls.centreIds : (cls.centreId ? [cls.centreId] : []);
+      const targetStandards: string[] = enrichedCls?.standardIds?.length ? enrichedCls.standardIds : (cls.standardId ? [cls.standardId] : []);
+      const targetBoards: string[] = enrichedCls?.boardIds?.length ? enrichedCls.boardIds : (cls.boardId ? [cls.boardId] : []);
 
-      if (!matchesCentre || !matchesStandard || !matchesBoard) {
+      let isEligible = true;
+      if (targetBatches.length > 0) {
+        isEligible = targetBatches.some((id) => batchIds.includes(id));
+      } else {
+        const matchesCentre = targetCentres.length === 0 || targetCentres.some((id) => centreIds.includes(id));
+        const matchesStandard = targetStandards.length === 0 || targetStandards.some((id) => standardIds.includes(id));
+        const matchesBoard = targetBoards.length === 0 || targetBoards.some((id) => boardIds.includes(id));
+        isEligible = matchesCentre && matchesStandard && matchesBoard;
+      }
+
+      if (!isEligible) {
         throw new ForbiddenException('Access denied: You are not eligible for this live class.');
       }
 
@@ -678,6 +840,10 @@ export class LiveClassService implements OnModuleInit {
     boardId?: string;
     standardId?: string;
     centreId?: string;
+    boardIds?: string[];
+    standardIds?: string[];
+    centreIds?: string[];
+    batchIds?: string[];
     zoomLink?: string;
     isPublic?: boolean;
     description?: string;
@@ -728,8 +894,14 @@ export class LiveClassService implements OnModuleInit {
     const deliveryProvider = data.deliveryProvider || 'LIVEKIT';
     const externalMeetingUrl = data.externalMeetingUrl || (data.zoomLink?.startsWith('http') ? data.zoomLink.trim() : null);
 
-    const boardId = (typeof data.boardId === 'string' && data.boardId.trim()) ? data.boardId.trim() : null;
-    const standardId = (typeof data.standardId === 'string' && data.standardId.trim()) ? data.standardId.trim() : null;
+    const boardIds = Array.isArray(data.boardIds) ? data.boardIds.filter(Boolean) : [];
+    const standardIds = Array.isArray(data.standardIds) ? data.standardIds.filter(Boolean) : [];
+    const centreIds = Array.isArray(data.centreIds) ? data.centreIds.filter(Boolean) : [];
+    const batchIds = Array.isArray(data.batchIds) ? data.batchIds.filter(Boolean) : [];
+
+    const boardId = (typeof data.boardId === 'string' && data.boardId.trim()) ? data.boardId.trim() : (boardIds[0] || null);
+    const standardId = (typeof data.standardId === 'string' && data.standardId.trim()) ? data.standardId.trim() : (standardIds[0] || null);
+    if (!centreId && centreIds[0]) centreId = centreIds[0];
 
     // Full creation payload with all modern fields
     const fullCreateData: any = {
@@ -769,7 +941,7 @@ export class LiveClassService implements OnModuleInit {
 
     // Tier 1: Modern schema with include relations
     try {
-      return await this.prisma.liveClass.create({
+      const created = await this.prisma.liveClass.create({
         data: fullCreateData,
         include: {
           board: { select: { id: true, name: true } },
@@ -777,6 +949,14 @@ export class LiveClassService implements OnModuleInit {
           centre: { select: { id: true, name: true } },
         },
       });
+      await this.saveClassTargets(created.id, {
+        boardIds: boardIds.length ? boardIds : (boardId ? [boardId] : []),
+        standardIds: standardIds.length ? standardIds : (standardId ? [standardId] : []),
+        centreIds: centreIds.length ? centreIds : (centreId ? [centreId] : []),
+        batchIds,
+      });
+      const [enriched] = await this.attachTargetsToClasses([created]);
+      return enriched || created;
     } catch (err: any) {
       if (err instanceof HttpException) throw err;
 
@@ -1600,12 +1780,25 @@ export class LiveClassService implements OnModuleInit {
       const centreIds = profile?.enrollments?.map(e => e.batch?.centreId).filter(Boolean) || [];
       const standardIds = profile?.enrollments?.map(e => e.batch?.standardId).filter(Boolean) || [];
       const boardIds = profile?.enrollments?.map(e => e.batch?.boardId).filter(Boolean) || [];
+      const batchIds = profile?.enrollments?.map(e => e.batch?.id).filter(Boolean) || [];
 
-      const matchesCentre = !cls.centreId || centreIds.includes(cls.centreId);
-      const matchesStandard = !cls.standardId || standardIds.includes(cls.standardId);
-      const matchesBoard = !cls.boardId || boardIds.includes(cls.boardId);
+      const [enrichedCls] = await this.attachTargetsToClasses([cls]);
+      const targetBatches: string[] = enrichedCls?.batchIds || [];
+      const targetCentres: string[] = enrichedCls?.centreIds?.length ? enrichedCls.centreIds : (cls.centreId ? [cls.centreId] : []);
+      const targetStandards: string[] = enrichedCls?.standardIds?.length ? enrichedCls.standardIds : (cls.standardId ? [cls.standardId] : []);
+      const targetBoards: string[] = enrichedCls?.boardIds?.length ? enrichedCls.boardIds : (cls.boardId ? [cls.boardId] : []);
 
-      if (!matchesCentre || !matchesStandard || !matchesBoard) {
+      let isEligible = true;
+      if (targetBatches.length > 0) {
+        isEligible = targetBatches.some((id) => batchIds.includes(id));
+      } else {
+        const matchesCentre = targetCentres.length === 0 || targetCentres.some((id) => centreIds.includes(id));
+        const matchesStandard = targetStandards.length === 0 || targetStandards.some((id) => standardIds.includes(id));
+        const matchesBoard = targetBoards.length === 0 || targetBoards.some((id) => boardIds.includes(id));
+        isEligible = matchesCentre && matchesStandard && matchesBoard;
+      }
+
+      if (!isEligible) {
         throw new ForbiddenException('You are not enrolled in the batch, standard, or centre for this class.');
       }
     }
@@ -2562,7 +2755,7 @@ export class LiveClassService implements OnModuleInit {
 
   async saveRecording(
     classId: string,
-    data: { recordingUrl: string; duration?: number; fileSize?: number; isReleased?: boolean },
+    data: { recordingUrl: string; duration?: number; fileSize?: number; isReleased?: boolean; batchIds?: string[] },
     user?: any,
   ): Promise<any> {
     const cls = await this.safeFindUnique({ id: classId });
@@ -2609,6 +2802,10 @@ export class LiveClassService implements OnModuleInit {
       });
     } catch (recErr: any) {
       this.logger.warn(`Could not create LiveClassRecording entry (${recErr?.message})`);
+    }
+
+    if (Array.isArray(data.batchIds) && data.batchIds.length > 0) {
+      await this.saveClassTargets(cls.id, { batchIds: data.batchIds });
     }
 
     // 3. Record audit log
@@ -2740,6 +2937,125 @@ export class LiveClassService implements OnModuleInit {
     }
 
     return { downloadUrl: cls.recordingUrl, fileName };
+  }
+
+  // ── CLASS SCHEDULE SETUP (RECURRING WEEKLY TIMETABLE) ──
+  async getSchedules(user?: any): Promise<any[]> {
+    const roleName = typeof user?.role === 'string' ? user.role : user?.role?.name;
+    const normalizedRole = String(roleName || '').toUpperCase().replace(/[\s_]+/g, '_');
+    if (!user || normalizedRole === 'STUDENT' || normalizedRole === 'PUBLIC_LEARNER') {
+      throw new ForbiddenException('Access denied: Schedules are restricted to staff.');
+    }
+
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe(
+        `SELECT * FROM "live_class_schedules" ORDER BY "dayOfWeek" ASC, "startTime" ASC`
+      );
+      return (rows || []).map((r) => ({
+        ...r,
+        boardIds: (() => { try { return JSON.parse(r.boardIds || '[]'); } catch { return []; } })(),
+        standardIds: (() => { try { return JSON.parse(r.standardIds || '[]'); } catch { return []; } })(),
+        batchIds: (() => { try { return JSON.parse(r.batchIds || '[]'); } catch { return []; } })(),
+        centreIds: (() => { try { return JSON.parse(r.centreIds || '[]'); } catch { return []; } })(),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async createSchedule(
+    data: {
+      title: string;
+      subject: string;
+      teacherName?: string;
+      dayOfWeek: number;
+      startTime: string;
+      duration?: number;
+      boardIds?: string[];
+      standardIds?: string[];
+      batchIds?: string[];
+      centreIds?: string[];
+    },
+    user?: any,
+  ): Promise<any> {
+    if (!data?.title?.trim() || !data?.subject?.trim() || !data?.startTime) {
+      throw new BadRequestException('Title, subject, and start time are required.');
+    }
+    const id = `sched_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const hostName =
+      data.teacherName?.trim() ||
+      (user?.firstName ? `${user.firstName} ${user.lastName || ''}`.trim() : user?.name || user?.email?.split('@')[0] || 'Teacher');
+
+    await this.prisma.$executeRawUnsafe(
+      `INSERT INTO "live_class_schedules" ("id", "title", "subject", "teacherId", "teacherName", "dayOfWeek", "startTime", "duration", "boardIds", "standardIds", "batchIds", "centreIds", "isActive")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)`,
+      id,
+      data.title.trim(),
+      data.subject.trim(),
+      user?.id || null,
+      hostName,
+      Number(data.dayOfWeek) || 1,
+      data.startTime,
+      Number(data.duration) || 60,
+      JSON.stringify(Array.isArray(data.boardIds) ? data.boardIds : []),
+      JSON.stringify(Array.isArray(data.standardIds) ? data.standardIds : []),
+      JSON.stringify(Array.isArray(data.batchIds) ? data.batchIds : []),
+      JSON.stringify(Array.isArray(data.centreIds) ? data.centreIds : []),
+    );
+
+    return {
+      id,
+      title: data.title.trim(),
+      subject: data.subject.trim(),
+      teacherId: user?.id || null,
+      teacherName: hostName,
+      dayOfWeek: Number(data.dayOfWeek) || 1,
+      startTime: data.startTime,
+      duration: Number(data.duration) || 60,
+      boardIds: data.boardIds || [],
+      standardIds: data.standardIds || [],
+      batchIds: data.batchIds || [],
+      centreIds: data.centreIds || [],
+      isActive: true,
+    };
+  }
+
+  async deleteSchedule(id: string): Promise<{ success: boolean }> {
+    await this.prisma.$executeRawUnsafe(`DELETE FROM "live_class_schedules" WHERE "id" = $1`, id);
+    return { success: true };
+  }
+
+  async launchSchedule(id: string, user?: any): Promise<any> {
+    const rows: any[] = await this.prisma.$queryRawUnsafe(
+      `SELECT * FROM "live_class_schedules" WHERE "id" = $1 LIMIT 1`,
+      id,
+    );
+    const sched = rows?.[0];
+    if (!sched) throw new NotFoundException('Schedule slot not found');
+
+    const parseArr = (v: string) => { try { return JSON.parse(v || '[]'); } catch { return []; } };
+    const created = await this.create(
+      {
+        title: sched.title,
+        subject: sched.subject,
+        teacherName: sched.teacherName,
+        scheduledAt: new Date().toISOString(),
+        duration: Number(sched.duration) || 60,
+        boardIds: parseArr(sched.boardIds),
+        standardIds: parseArr(sched.standardIds),
+        batchIds: parseArr(sched.batchIds),
+        centreIds: parseArr(sched.centreIds),
+        isPublic: false,
+      },
+      user,
+    );
+
+    await this.prisma.liveClass.update({
+      where: { id: created.id },
+      data: { status: 'LIVE' },
+    }).catch(() => {});
+
+    return { ...created, status: 'LIVE' };
   }
 
   // ── RESILIENT RAISED HANDS PERSISTENCE & MULTI-DEVICE SYNC ──

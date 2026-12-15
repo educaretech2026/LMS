@@ -453,7 +453,11 @@ describe('Authorization Remediation Regression Suite', () => {
                 { isPublic: true },
                 expect.objectContaining({
                   AND: expect.arrayContaining([
-                    { syllabus: { standardId: 'std-10', boardId: 'board-cbse' } },
+                    expect.objectContaining({
+                      OR: expect.arrayContaining([
+                        { syllabus: { standardId: 'std-10', boardId: 'board-cbse' } },
+                      ]),
+                    }),
                   ]),
                 }),
               ]),

@@ -28,13 +28,36 @@ export interface ApiLiveClass {
   board?: { id: string; name: string } | null;
   standard?: { id: string; name: string } | null;
   centre?: { id: string; name: string } | null;
+  boards?: SetupOption[];
+  standards?: SetupOption[];
+  centres?: SetupOption[];
+  batches?: SetupOption[];
+  boardIds?: string[];
+  standardIds?: string[];
+  centreIds?: string[];
+  batchIds?: string[];
   filesCount?: number;
   recordingUrl?: string | null;
   recordingStatus?: string | null;
   isRecordingReleased?: boolean;
 }
 
-interface SetupOption { id: string; name: string }
+interface SetupOption {
+  id: string;
+  name: string;
+  boardId?: string;
+  standardId?: string;
+  centreId?: string;
+  board?: { id: string; name: string } | null;
+  standard?: { id: string; name: string } | null;
+  centre?: { id: string; name: string } | null;
+}
+
+function getDefaultDateTimeLocal() {
+  const d = new Date(Date.now() + 15 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 interface Registration {
   id: string;
@@ -57,6 +80,7 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showScheduleClass, setShowScheduleClass] = useState(false);
+  const [showScheduleSetup, setShowScheduleSetup] = useState(false);
   const [showHostWebinar, setShowHostWebinar] = useState(false);
   const [selectedRegistrationsClass, setSelectedRegistrationsClass] = useState<ApiLiveClass | null>(null);
   const [selectedAttachmentsClass, setSelectedAttachmentsClass] = useState<ApiLiveClass | null>(null);
@@ -301,6 +325,15 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
 
             {isStaff && (
               <>
+                <button
+                  onClick={() => setShowScheduleSetup(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 text-xs font-semibold shadow-xs transition-colors shrink-0"
+                  title="Configure recurring weekly class schedule"
+                >
+                  <Calendar className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>Class Schedule</span>
+                </button>
+
                 <button
                   onClick={() => setShowHostWebinar(true)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-3 py-2 text-xs font-semibold shadow-xs transition-colors shrink-0"
@@ -572,6 +605,19 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
         <ScheduleClassModalV2
           onClose={() => setShowScheduleClass(false)}
           onScheduled={handleScheduled}
+          email={email}
+        />
+      )}
+
+      {/* Recurring Class Schedule Setup Modal */}
+      {showScheduleSetup && (
+        <ClassScheduleModalV2
+          onClose={() => setShowScheduleSetup(false)}
+          onLaunched={(launched) => {
+            setShowScheduleSetup(false);
+            handleScheduled(launched);
+            onJoinRoom(launched);
+          }}
           email={email}
         />
       )}
@@ -1137,51 +1183,59 @@ function ScheduleClassModalV2({
   const [subject, setSubject] = useState("");
   const [platform, setPlatform] = useState<"EDUMEET" | "GOOGLE_MEET" | "ZOOM">("EDUMEET");
   const [zoomLink, setZoomLink] = useState("");
-  const [dateTime, setDateTime] = useState("");
+  const [dateTime, setDateTime] = useState(getDefaultDateTimeLocal);
   const [duration, setDuration] = useState("60");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  // Setup options
+  // Setup options (multi-select support for Boards, Classes/Standards, Batches, Centres)
   const [boards, setBoards] = useState<SetupOption[]>([]);
   const [standards, setStandards] = useState<SetupOption[]>([]);
   const [centres, setCentres] = useState<SetupOption[]>([]);
-  const [boardId, setBoardId] = useState("");
-  const [standardId, setStandardId] = useState("");
-  const [centreId, setCentreId] = useState("");
+  const [batches, setBatches] = useState<SetupOption[]>([]);
+  const [selectedBoardIds, setSelectedBoardIds] = useState<string[]>([]);
+  const [selectedStandardIds, setSelectedStandardIds] = useState<string[]>([]);
+  const [selectedCentreIds, setSelectedCentreIds] = useState<string[]>([]);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
 
   // Slide Deck Pre-attachment state
   const [deckFile, setDeckFile] = useState<File | null>(null);
   const [uploadingDeck, setUploadingDeck] = useState(false);
 
-  // Load Boards & Centres on modal mount
+  // Load Boards, Standards, Centres & Batches on modal mount
   useEffect(() => {
     Promise.all([
       fetchApi<SetupOption[]>("/setup/boards"),
+      fetchApi<SetupOption[]>("/setup/standards"),
       fetchApi<SetupOption[]>("/setup/centres"),
+      fetchApi<SetupOption[]>("/setup/batches"),
     ])
-      .then(([b, c]) => {
-        setBoards(b || []);
-        setCentres(c || []);
+      .then(([b, s, c, bt]) => {
+        setBoards(Array.isArray(b) ? b : []);
+        setStandards(Array.isArray(s) ? s : []);
+        setCentres(Array.isArray(c) ? c : []);
+        setBatches(Array.isArray(bt) ? bt : []);
       })
       .catch(() => {});
   }, []);
 
-  // Dynamically query standards strictly filtered by target board
-  useEffect(() => {
-    if (!boardId) {
-      setStandards([]);
-      setStandardId("");
-      return;
-    }
-    fetchApi<SetupOption[]>(`/setup/standards?boardId=${encodeURIComponent(boardId)}`)
-      .then((data) => {
-        const list = Array.isArray(data) ? data : [];
-        setStandards(list);
-        setStandardId((prev) => (list.some((s) => s.id === prev) ? prev : ""));
-      })
-      .catch(() => {});
-  }, [boardId]);
+  const toggleId = (setter: React.Dispatch<React.SetStateAction<string[]>>, id: string) => {
+    setter((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const filteredStandards = useMemo(() => {
+    if (selectedBoardIds.length === 0) return standards;
+    return standards.filter((s) => !s.boardId || selectedBoardIds.includes(s.boardId));
+  }, [standards, selectedBoardIds]);
+
+  const filteredBatches = useMemo(() => {
+    return batches.filter((bt) => {
+      const okBoard = selectedBoardIds.length === 0 || !bt.boardId || selectedBoardIds.includes(bt.boardId);
+      const okStd = selectedStandardIds.length === 0 || !bt.standardId || selectedStandardIds.includes(bt.standardId);
+      const okCentre = selectedCentreIds.length === 0 || !bt.centreId || selectedCentreIds.includes(bt.centreId);
+      return okBoard && okStd && okCentre;
+    });
+  }, [batches, selectedBoardIds, selectedStandardIds, selectedCentreIds]);
 
   const handleDeckSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1223,9 +1277,13 @@ function ScheduleClassModalV2({
           platform,
           zoomLink: finalZoomLink,
           isPublic: false,
-          boardId: boardId || undefined,
-          standardId: standardId || undefined,
-          centreId: centreId || undefined,
+          boardId: selectedBoardIds[0] || undefined,
+          standardId: selectedStandardIds[0] || undefined,
+          centreId: selectedCentreIds[0] || undefined,
+          boardIds: selectedBoardIds,
+          standardIds: selectedStandardIds,
+          centreIds: selectedCentreIds,
+          batchIds: selectedBatchIds,
         }),
       });
 
@@ -1270,8 +1328,8 @@ function ScheduleClassModalV2({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[90dvh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
           <div className="flex items-center gap-2.5">
@@ -1289,7 +1347,7 @@ function ScheduleClassModalV2({
         </div>
 
         {/* Form Body */}
-        <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1">
           {error && (
             <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200 p-3 rounded-xl flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0" />
@@ -1387,47 +1445,119 @@ function ScheduleClassModalV2({
             </div>
           )}
 
-          {/* Academic filters (Cohort Target) */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Target Board</label>
-              <select
-                value={boardId}
-                onChange={(e) => setBoardId(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none"
-              >
-                <option value="">All Boards</option>
-                {boards.map((b) => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
-                ))}
-              </select>
+          {/* Academic Multi-Selection (Boards, Classes/Standards, Batches, Centres) */}
+          <div className="space-y-3 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-800">Target Cohort (Multiple Selection)</span>
+              <span className="text-[10px] text-slate-400">Leave unselected for all</span>
             </div>
+
+            {/* Boards */}
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Target Standard / Class</label>
-              <select
-                value={standardId}
-                disabled={!boardId}
-                onChange={(e) => setStandardId(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
-              >
-                <option value="">{boardId ? "All Standards for Board" : "Select Board First"}</option>
-                {standards.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
-                ))}
-              </select>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1.5">
+                Boards {selectedBoardIds.length > 0 && `(${selectedBoardIds.length})`}
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {boards.map((b) => {
+                  const active = selectedBoardIds.includes(b.id);
+                  return (
+                    <button
+                      type="button"
+                      key={b.id}
+                      onClick={() => toggleId(setSelectedBoardIds, b.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all ${
+                        active
+                          ? "bg-indigo-600 border-indigo-600 text-white"
+                          : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {b.name}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+
+            {/* Classes / Standards */}
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Centre / Branch</label>
-              <select
-                value={centreId}
-                onChange={(e) => setCentreId(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none"
-              >
-                <option value="">All Centres</option>
-                {centres.map((c) => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1.5">
+                Classes / Standards {selectedStandardIds.length > 0 && `(${selectedStandardIds.length})`}
+              </label>
+              <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                {filteredStandards.map((s) => {
+                  const active = selectedStandardIds.includes(s.id);
+                  return (
+                    <button
+                      type="button"
+                      key={s.id}
+                      onClick={() => toggleId(setSelectedStandardIds, s.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all ${
+                        active
+                          ? "bg-indigo-600 border-indigo-600 text-white"
+                          : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {s.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Batches (Multi-Select) */}
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1.5">
+                Batches {selectedBatchIds.length > 0 && `(${selectedBatchIds.length})`}
+              </label>
+              {filteredBatches.length === 0 ? (
+                <p className="text-[11px] text-slate-400 italic">No batches available for current filter.</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {filteredBatches.map((bt) => {
+                    const active = selectedBatchIds.includes(bt.id);
+                    return (
+                      <button
+                        type="button"
+                        key={bt.id}
+                        onClick={() => toggleId(setSelectedBatchIds, bt.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all ${
+                          active
+                            ? "bg-purple-600 border-purple-600 text-white"
+                            : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {bt.name}{bt.standard?.name ? ` · ${bt.standard.name}` : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Centres */}
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1.5">
+                Centres / Branches {selectedCentreIds.length > 0 && `(${selectedCentreIds.length})`}
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {centres.map((c) => {
+                  const active = selectedCentreIds.includes(c.id);
+                  return (
+                    <button
+                      type="button"
+                      key={c.id}
+                      onClick={() => toggleId(setSelectedCentreIds, c.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all ${
+                        active
+                          ? "bg-emerald-600 border-emerald-600 text-white"
+                          : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {c.name}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
@@ -1518,7 +1648,7 @@ function HostWebinarModalV2({
 }) {
   const [title, setTitle] = useState("");
   const [subject, setSubject] = useState("");
-  const [dateTime, setDateTime] = useState("");
+  const [dateTime, setDateTime] = useState(getDefaultDateTimeLocal);
   const [duration, setDuration] = useState("60");
   const [description, setDescription] = useState("");
   const [platform, setPlatform] = useState<"EDUMEET" | "GOOGLE_MEET" | "ZOOM">("EDUMEET");
@@ -1703,8 +1833,8 @@ function HostWebinarModalV2({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-      <div className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[90dvh] flex flex-col">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
           <div className="flex items-center gap-2.5">
             <div className="h-8 w-8 rounded-xl bg-purple-100 text-purple-600 flex items-center justify-center">
@@ -2318,6 +2448,312 @@ function AttachmentsModalV2({
               </div>
             ))
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Modal: Class Schedule Setup (Recurring Weekly Timetable) ── */
+const WEEKDAYS = [
+  { value: 1, label: "Mon" },
+  { value: 2, label: "Tue" },
+  { value: 3, label: "Wed" },
+  { value: 4, label: "Thu" },
+  { value: 5, label: "Fri" },
+  { value: 6, label: "Sat" },
+  { value: 0, label: "Sun" },
+];
+
+function ClassScheduleModalV2({
+  onClose,
+  onLaunched,
+  email,
+}: {
+  onClose: () => void;
+  onLaunched: (cls: ApiLiveClass) => void;
+  email: string | null;
+}) {
+  const [schedules, setSchedules] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [title, setTitle] = useState("");
+  const [subject, setSubject] = useState("");
+  const [dayOfWeek, setDayOfWeek] = useState<number>(1);
+  const [startTime, setStartTime] = useState("10:00");
+  const [duration, setDuration] = useState("60");
+  const [batches, setBatches] = useState<SetupOption[]>([]);
+  const [boards, setBoards] = useState<SetupOption[]>([]);
+  const [standards, setStandards] = useState<SetupOption[]>([]);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
+  const [selectedBoardIds, setSelectedBoardIds] = useState<string[]>([]);
+  const [selectedStandardIds, setSelectedStandardIds] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const [scheds, bts, brds, stds] = await Promise.all([
+        fetchApi<any[]>("/live-class/schedules").catch(() => []),
+        fetchApi<SetupOption[]>("/setup/batches").catch(() => []),
+        fetchApi<SetupOption[]>("/setup/boards").catch(() => []),
+        fetchApi<SetupOption[]>("/setup/standards").catch(() => []),
+      ]);
+      setSchedules(Array.isArray(scheds) ? scheds : []);
+      setBatches(Array.isArray(bts) ? bts : []);
+      setBoards(Array.isArray(brds) ? brds : []);
+      setStandards(Array.isArray(stds) ? stds : []);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const toggleArr = (setter: React.Dispatch<React.SetStateAction<string[]>>, id: string) => {
+    setter((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleCreate = async () => {
+    if (!title.trim() || !subject.trim() || !startTime) {
+      setError("Please enter Title, Subject, and Start Time.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const created = await fetchApi<any>("/live-class/schedules", {
+        method: "POST",
+        body: JSON.stringify({
+          title: title.trim(),
+          subject: subject.trim(),
+          teacherName: email ? email.split("@")[0] : "Teacher",
+          dayOfWeek,
+          startTime,
+          duration: Number(duration) || 60,
+          boardIds: selectedBoardIds,
+          standardIds: selectedStandardIds,
+          batchIds: selectedBatchIds,
+        }),
+      });
+      setSchedules((prev) => [...prev, created]);
+      setTitle("");
+      setSubject("");
+      setSelectedBatchIds([]);
+    } catch (e: any) {
+      setError(e?.message || "Failed to save schedule slot");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLaunch = async (id: string) => {
+    try {
+      const launched = await fetchApi<ApiLiveClass>(`/live-class/schedules/${id}/launch`, {
+        method: "POST",
+      });
+      onLaunched(launched);
+    } catch (e: any) {
+      alert(e?.message || "Failed to launch class from schedule");
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await fetchApi(`/live-class/schedules/${id}`, { method: "DELETE" });
+      setSchedules((prev) => prev.filter((s) => s.id !== id));
+    } catch {}
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[90dvh] flex flex-col">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="h-8 w-8 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center">
+              <Calendar className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Class Schedule Setup</h2>
+              <p className="text-[11px] text-slate-500">Set up recurring weekly slots and launch live classes in 1 click</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 p-1">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="p-5 sm:p-6 space-y-5 overflow-y-auto flex-1">
+          {/* Add Schedule Slot Form */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <h3 className="text-xs font-bold text-slate-800">Add Weekly Schedule Slot</h3>
+            {error && <p className="text-xs text-rose-600 font-medium">{error}</p>}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                type="text"
+                placeholder="Class Title (e.g. Organic Chemistry)"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-indigo-500"
+              />
+              <input
+                type="text"
+                placeholder="Subject (e.g. Chemistry)"
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <select
+                value={dayOfWeek}
+                onChange={(e) => setDayOfWeek(Number(e.target.value))}
+                className="px-2.5 py-2 text-xs rounded-xl border border-slate-200 bg-white"
+              >
+                {WEEKDAYS.map((d) => (
+                  <option key={d.value} value={d.value}>{d.label}</option>
+                ))}
+              </select>
+              <input
+                type="time"
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className="px-2.5 py-2 text-xs rounded-xl border border-slate-200 bg-white"
+              />
+              <select
+                value={duration}
+                onChange={(e) => setDuration(e.target.value)}
+                className="px-2.5 py-2 text-xs rounded-xl border border-slate-200 bg-white"
+              >
+                <option value="45">45 mins</option>
+                <option value="60">60 mins</option>
+                <option value="90">90 mins</option>
+                <option value="120">120 mins</option>
+              </select>
+            </div>
+
+            {boards.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 items-center">
+                <span className="text-[10px] font-semibold text-slate-500 mr-1">Boards:</span>
+                {boards.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => toggleArr(setSelectedBoardIds, b.id)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                      selectedBoardIds.includes(b.id)
+                        ? "bg-indigo-600 border-indigo-600 text-white"
+                        : "bg-white border-slate-200 text-slate-600"
+                    }`}
+                  >
+                    {b.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {standards.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 items-center">
+                <span className="text-[10px] font-semibold text-slate-500 mr-1">Classes:</span>
+                {standards.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => toggleArr(setSelectedStandardIds, s.id)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                      selectedStandardIds.includes(s.id)
+                        ? "bg-indigo-600 border-indigo-600 text-white"
+                        : "bg-white border-slate-200 text-slate-600"
+                    }`}
+                  >
+                    {s.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {batches.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 items-center">
+                <span className="text-[10px] font-semibold text-slate-500 mr-1">Batches:</span>
+                {batches.map((bt) => (
+                  <button
+                    key={bt.id}
+                    type="button"
+                    onClick={() => toggleArr(setSelectedBatchIds, bt.id)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                      selectedBatchIds.includes(bt.id)
+                        ? "bg-purple-600 border-purple-600 text-white"
+                        : "bg-white border-slate-200 text-slate-600"
+                    }`}
+                  >
+                    {bt.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleCreate}
+              className="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-60"
+            >
+              {saving ? "Saving Slot..." : "Add to Weekly Schedule"}
+            </button>
+          </div>
+
+          {/* Existing Schedule Slots */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold text-slate-800">Configured Weekly Slots ({schedules.length})</h3>
+            {loading ? (
+              <p className="text-xs text-slate-400">Loading schedules...</p>
+            ) : schedules.length === 0 ? (
+              <p className="text-xs text-slate-400 italic">No recurring slots configured yet.</p>
+            ) : (
+              schedules.map((s) => {
+                const dayLabel = WEEKDAYS.find((d) => d.value === Number(s.dayOfWeek))?.label || "Day";
+                return (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          {dayLabel} · {s.startTime}
+                        </span>
+                        <span className="text-xs font-bold text-slate-900 truncate">{s.title}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {s.subject} · {s.duration} mins
+                        {Array.isArray(s.batchIds) && s.batchIds.length > 0 ? ` · ${s.batchIds.length} batch(es)` : ""}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleLaunch(s.id)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                      >
+                        Launch Live
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(s.id)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                        title="Remove schedule slot"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       </div>
     </div>

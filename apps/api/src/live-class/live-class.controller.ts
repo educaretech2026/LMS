@@ -42,6 +42,30 @@ export class LiveClassController {
     return this.liveClassService.createStaffMeeting(data, req.user);
   }
 
+  @Get('schedules')
+  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER')
+  getSchedules(@Req() req: any): Promise<any> {
+    return this.liveClassService.getSchedules(req.user);
+  }
+
+  @Post('schedules')
+  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER')
+  createSchedule(@Body() data: any, @Req() req: any): Promise<any> {
+    return this.liveClassService.createSchedule(data, req.user);
+  }
+
+  @Delete('schedules/:id')
+  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER')
+  deleteSchedule(@Param('id') id: string): Promise<any> {
+    return this.liveClassService.deleteSchedule(id);
+  }
+
+  @Post('schedules/:id/launch')
+  @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER')
+  launchSchedule(@Param('id') id: string, @Req() req: any): Promise<any> {
+    return this.liveClassService.launchSchedule(id, req.user);
+  }
+
   // LiveKit Token Endpoint: generates a signed JWT room token for in-app classroom
   @Get('token')
   @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER', 'STUDENT', 'PUBLIC_LEARNER')
@@ -324,7 +348,7 @@ export class LiveClassController {
   @Roles('SUPER_ADMIN', 'CENTRE_ADMIN', 'TEACHER', 'ADMIN')
   saveRecording(
     @Param('id') id: string,
-    @Body() body: { recordingUrl: string; duration?: number; fileSize?: number; isReleased?: boolean },
+    @Body() body: { recordingUrl: string; duration?: number; fileSize?: number; isReleased?: boolean; batchIds?: string[] },
     @Req() req: any,
   ): Promise<any> {
     return this.liveClassService.saveRecording(id, body, req.user);

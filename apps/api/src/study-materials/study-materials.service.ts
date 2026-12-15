@@ -58,6 +58,76 @@ export class StudyMaterialService implements OnModuleInit {
     }
   }
 
+  private buildStudentEnrollmentCondition(e: any) {
+    return {
+      AND: [
+        {
+          OR: [
+            {
+              syllabus: {
+                ...(e.batch.standardId ? { standardId: e.batch.standardId } : {}),
+                ...(e.batch.boardId ? { boardId: e.batch.boardId } : {}),
+              },
+            },
+            {
+              AND: [
+                ...(e.batch.boardId
+                  ? [{
+                      OR: [
+                        { boards: { some: { boardId: e.batch.boardId } } },
+                        { syllabus: { boardId: e.batch.boardId } },
+                      ],
+                    }]
+                  : []),
+                ...(e.batch.standardId
+                  ? [{
+                      OR: [
+                        { standards: { some: { standardId: e.batch.standardId } } },
+                        { syllabus: { standardId: e.batch.standardId } },
+                      ],
+                    }]
+                  : []),
+              ],
+            },
+            ...(e.batch.id ? [{ batches: { some: { batchId: e.batch.id } } }] : []),
+          ],
+        },
+        ...(e.trackId
+          ? [{
+              OR: [
+                { targetTrackId: null },
+                { targetTrackId: e.trackId },
+              ],
+            }]
+          : [{ targetTrackId: null }]),
+        ...(e.batch.academicYearId
+          ? [{
+              OR: [
+                { academicYearId: e.batch.academicYearId },
+                { academicYear: { isActive: true } },
+              ],
+            }]
+          : []),
+        {
+          OR: [
+            { isShared: true },
+            ...(e.batch.id ? [{ batches: { some: { batchId: e.batch.id } } }] : []),
+            ...(e.batch.centreId
+              ? [
+                  { centreId: e.batch.centreId },
+                  { centres: { some: { centreId: e.batch.centreId } } },
+                  {
+                    targetTrackId: { not: null },
+                    targetTrack: { batches: { some: { centreId: e.batch.centreId } } },
+                  },
+                ]
+              : []),
+          ],
+        },
+      ],
+    };
+  }
+
   async getAll(user?: any) {
     try {
       const roleStr = typeof user?.role === 'object' && user?.role !== null ? user?.role.name : user?.role;
@@ -85,40 +155,7 @@ export class StudyMaterialService implements OnModuleInit {
           if (validEnrollments.length === 0) {
             where = { isPublic: true };
           } else {
-            const enrolmentConditions = validEnrollments.map(e => ({
-              AND: [
-                {
-                  syllabus: {
-                    ...(e.batch.standardId ? { standardId: e.batch.standardId } : {}),
-                    ...(e.batch.boardId ? { boardId: e.batch.boardId } : {}),
-                  }
-                },
-                ...(e.trackId ? [{
-                  OR: [
-                    { targetTrackId: null },
-                    { targetTrackId: e.trackId }
-                  ]
-                }] : [{ targetTrackId: null }]),
-                ...(e.batch.academicYearId ? [{
-                  OR: [
-                    { academicYearId: e.batch.academicYearId },
-                    { academicYear: { isActive: true } }
-                  ]
-                }] : []),
-                {
-                  OR: [
-                    { isShared: true },
-                    ...(e.batch.centreId ? [
-                      { centreId: e.batch.centreId },
-                      {
-                        targetTrackId: { not: null },
-                        targetTrack: { batches: { some: { centreId: e.batch.centreId } } }
-                      },
-                    ] : [])
-                  ]
-                }
-              ]
-            }));
+            const enrolmentConditions = validEnrollments.map(e => this.buildStudentEnrollmentCondition(e));
 
             where = {
               OR: [
@@ -370,18 +407,40 @@ export class StudyMaterialService implements OnModuleInit {
       const trackCentres = (material.targetTrack?.batches || []).map((b: any) => b.centreId).filter(Boolean) as string[];
       const hasTrackCentres = material.targetTrackId !== null && trackCentres.length > 0;
       const uploaderCentres = material.uploader?.userCentres?.map((uc: any) => uc.centreId) || [];
+      const joinedCentreIds = ((material as any).centres || []).map((c: any) => c.centreId).filter(Boolean) as string[];
+      const joinedBatchIds = ((material as any).batches || []).map((b: any) => b.batchId).filter(Boolean) as string[];
+      const joinedBoardIds = ((material as any).boards || []).map((b: any) => b.boardId).filter(Boolean) as string[];
+      const joinedStandardIds = ((material as any).standards || []).map((s: any) => s.standardId).filter(Boolean) as string[];
 
       // A missing centreId must never imply global sharing. Fails closed to Super Admin review.
-      if (!isExplicitlyShared && !materialCentreId && !hasTrackCentres && uploaderCentres.length === 0) {
+      if (
+        !isExplicitlyShared &&
+        !materialCentreId &&
+        !hasTrackCentres &&
+        uploaderCentres.length === 0 &&
+        joinedCentreIds.length === 0 &&
+        joinedBatchIds.length === 0
+      ) {
         throw new ForbiddenException('Access denied: This study material has unresolved centre ownership and is restricted to administrator review.');
       }
 
       const matchesEnrolment = student.enrollments.some(e => {
         if (!e.batch) return false;
 
+        // Explicit batch assignment check when material targets specific batches
+        if (joinedBatchIds.length > 0 && !joinedBatchIds.includes(e.batch.id)) {
+          return false;
+        }
+
         // Centre check:
         if (isExplicitlyShared) {
           // Explicitly shared material is globally accessible across all centres
+        } else if (joinedBatchIds.length > 0 && joinedBatchIds.includes(e.batch.id)) {
+          // Explicitly targeted to the student's batch
+        } else if (joinedCentreIds.length > 0) {
+          if (!joinedCentreIds.includes(e.batch.centreId) && materialCentreId !== e.batch.centreId) {
+            return false;
+          }
         } else if (hasTrackCentres) {
           if (!trackCentres.includes(e.batch.centreId)) return false;
         } else if (material.targetTrackId !== null && trackCentres.length === 0) {
@@ -409,14 +468,17 @@ export class StudyMaterialService implements OnModuleInit {
           }
         }
 
-        // Syllabus (board + standard) check together on this specific enrolment!
-        if (material.syllabus) {
-          if (material.syllabus.boardId && e.batch.boardId && material.syllabus.boardId !== e.batch.boardId) {
-            return false;
-          }
-          if (material.syllabus.standardId && e.batch.standardId && material.syllabus.standardId !== e.batch.standardId) {
-            return false;
-          }
+        // Syllabus (board + standard) or multi-board/standard check on this specific enrolment!
+        if (joinedBoardIds.length > 0) {
+          if (e.batch.boardId && !joinedBoardIds.includes(e.batch.boardId)) return false;
+        } else if (material.syllabus?.boardId && e.batch.boardId && material.syllabus.boardId !== e.batch.boardId) {
+          return false;
+        }
+
+        if (joinedStandardIds.length > 0) {
+          if (e.batch.standardId && !joinedStandardIds.includes(e.batch.standardId)) return false;
+        } else if (material.syllabus?.standardId && e.batch.standardId && material.syllabus.standardId !== e.batch.standardId) {
+          return false;
         }
 
         return true;
@@ -1021,44 +1083,7 @@ export class StudyMaterialService implements OnModuleInit {
         if (validEnrollments.length === 0) {
           where.isPublic = true;
         } else {
-          const enrolmentConditions = validEnrollments.map(e => ({
-            AND: [
-              {
-                syllabus: {
-                  ...(e.batch.standardId ? { standardId: e.batch.standardId } : {}),
-                  ...(e.batch.boardId ? { boardId: e.batch.boardId } : {}),
-                }
-              },
-              ...(e.trackId ? [{
-                OR: [
-                  { targetTrackId: null },
-                  { targetTrackId: e.trackId }
-                ]
-              }] : [{ targetTrackId: null }]),
-              ...(e.batch.academicYearId ? [{
-                OR: [
-                  { academicYearId: e.batch.academicYearId },
-                  { academicYear: { isActive: true } }
-                ]
-              }] : []),
-              {
-                OR: [
-                  { isShared: true },
-                  ...(e.batch.centreId ? [
-                    { centreId: e.batch.centreId },
-                    {
-                      targetTrackId: { not: null },
-                      targetTrack: { batches: { some: { centreId: e.batch.centreId } } }
-                    },
-                    {
-                      targetTrackId: null,
-                      uploader: { userCentres: { some: { centreId: e.batch.centreId } } }
-                    }
-                  ] : [])
-                ]
-              }
-            ]
-          }));
+          const enrolmentConditions = validEnrollments.map(e => this.buildStudentEnrollmentCondition(e));
 
           where.AND = [
             { topicId },

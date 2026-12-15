@@ -13,6 +13,7 @@ import {
   AudioMeterManager,
   playTestChime,
 } from "./studio-pipeline";
+import { fetchApi } from "@/lib/api";
 import {
   SlidersHorizontal,
   X,
@@ -32,6 +33,8 @@ import {
   RotateCcw,
   Sparkles,
   VolumeX,
+  Upload,
+  Loader2,
 } from "lucide-react";
 import { Track } from "livekit-client";
 import { useRoomContext } from "@livekit/components-react";
@@ -79,6 +82,61 @@ export function StudioDrawer({
   const [breakMediaUrl, setBreakMediaUrl] = useState(
     "https://images.unsplash.com/photo-1523240795612-9a054b0db644?auto=format&fit=crop&w=1280&q=80"
   );
+  const [uploadingBg, setUploadingBg] = useState(false);
+  const [uploadingBreakMedia, setUploadingBreakMedia] = useState(false);
+
+  const uploadStudioFile = async (file: File): Promise<string> => {
+    try {
+      const presigned = await fetchApi<{ uploadUrl: string; finalUrl: string }>(
+        `/storage/presigned-url?filename=${encodeURIComponent(file.name)}&contentType=${encodeURIComponent(file.type || "application/octet-stream")}`
+      );
+      if (presigned?.uploadUrl && presigned?.finalUrl) {
+        const putRes = await fetch(presigned.uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": file.type || "application/octet-stream" },
+          body: file,
+        });
+        if (putRes.ok) {
+          return presigned.finalUrl;
+        }
+      }
+    } catch (err) {
+      console.warn("Cloud upload fallback to local object URL:", err);
+    }
+    return URL.createObjectURL(file);
+  };
+
+  const handleUploadBgImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingBg(true);
+    try {
+      const url = await uploadStudioFile(file);
+      updateChroma({
+        enabled: true,
+        backgroundPreset: "custom" as any,
+        backgroundUrl: url,
+      });
+    } finally {
+      setUploadingBg(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleUploadBreakMedia = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingBreakMedia(true);
+    try {
+      const url = await uploadStudioFile(file);
+      const isVid = file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+      setBreakMediaType(isVid ? "VIDEO" : "BANNER");
+      setBreakMediaUrl(url);
+    } finally {
+      setUploadingBreakMedia(false);
+      e.target.value = "";
+    }
+  };
 
   // Enumerate devices on mount and whenever external hardware changes (OBS, USB mics, AirPods)
   const refreshDevices = async () => {
@@ -638,6 +696,19 @@ export function StudioDrawer({
                         </button>
                       ))}
                     </div>
+
+                    {/* Upload Custom Background Image */}
+                    <label className="mt-1.5 w-full py-2 px-3 rounded-lg border border-dashed border-purple-500/40 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+                      {uploadingBg ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+                      <span>{uploadingBg ? "Uploading Image..." : "Upload Custom Background Image"}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingBg}
+                        onChange={handleUploadBgImage}
+                        className="hidden"
+                      />
+                    </label>
                   </div>
                 </div>
               )}
@@ -882,17 +953,30 @@ export function StudioDrawer({
                   </div>
                 </div>
 
-                {/* Media URL */}
+                {/* Media URL & Direct Upload */}
                 {breakMediaType !== "ANNOUNCEMENT" && (
-                  <div className="space-y-1">
-                    <span className="text-[10px] text-white/60">
-                      {breakMediaType === "BANNER" ? "Banner Image URL" : "Promo Video (MP4) URL"}
-                    </span>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-white/60">
+                        {breakMediaType === "BANNER" ? "Banner Image" : "Promo Video (MP4)"}
+                      </span>
+                      <label className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-300 text-[10px] font-semibold cursor-pointer transition-colors">
+                        {uploadingBreakMedia ? <Loader2 size={10} className="animate-spin" /> : <Upload size={10} />}
+                        <span>{uploadingBreakMedia ? "Uploading..." : "Upload Image / Video"}</span>
+                        <input
+                          type="file"
+                          accept="image/*,video/*"
+                          disabled={uploadingBreakMedia}
+                          onChange={handleUploadBreakMedia}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                     <input
                       type="text"
                       value={breakMediaUrl}
                       onChange={(e) => setBreakMediaUrl(e.target.value)}
-                      placeholder="https://..."
+                      placeholder="https://... or upload directly above"
                       className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-[11px] text-white focus:outline-none focus:border-blue-500"
                     />
                   </div>

@@ -17,7 +17,7 @@ export function useMediaDevices() {
   const [hasPermission, setHasPermission] = useState<boolean>(false);
   const isRefreshingRef = useRef<boolean>(false);
 
-  const refreshDevices = useCallback(async () => {
+  const refreshDevices = useCallback(async (requestPermissionIfEmpty = false) => {
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return;
     if (isRefreshingRef.current) return;
     isRefreshingRef.current = true;
@@ -25,16 +25,16 @@ export function useMediaDevices() {
     try {
       let list = await navigator.mediaDevices.enumerateDevices();
 
-      // If device labels are empty (browser permission not yet triggered), request a momentary stream to query labels
+      // Only request a momentary stream when explicitly requested by user action,
+      // avoiding concurrent getUserMedia conflicts on iPadOS/iOS WebKit during room join.
       const hasEmptyLabels = list.some((d) => d.kind !== "audiooutput" && !d.label);
-      if (hasEmptyLabels && typeof navigator.mediaDevices.getUserMedia === "function") {
+      if (requestPermissionIfEmpty && hasEmptyLabels && typeof navigator.mediaDevices.getUserMedia === "function") {
         try {
           const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
           tempStream.getTracks().forEach((t) => t.stop());
           list = await navigator.mediaDevices.enumerateDevices();
           setHasPermission(true);
         } catch {
-          // If both fail, try audio only
           try {
             const tempAudio = await navigator.mediaDevices.getUserMedia({ audio: true });
             tempAudio.getTracks().forEach((t) => t.stop());
@@ -61,11 +61,12 @@ export function useMediaDevices() {
   }, []);
 
   useEffect(() => {
-    refreshDevices();
+    refreshDevices(false);
     if (typeof navigator !== "undefined" && navigator.mediaDevices) {
-      navigator.mediaDevices.addEventListener("devicechange", refreshDevices);
+      const onDeviceChange = () => refreshDevices(false);
+      navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
       return () => {
-        navigator.mediaDevices.removeEventListener("devicechange", refreshDevices);
+        navigator.mediaDevices.removeEventListener("devicechange", onDeviceChange);
       };
     }
   }, [refreshDevices]);

@@ -92,12 +92,20 @@ export interface HandRaiseEntry {
   raisedAt: number;
 }
 
+export interface AttendanceSessionLog {
+  joinedAt: string;
+  leftAt?: string | null;
+}
+
 export interface SessionAttendee {
   identity: string;
   name: string;
   role: string;
   firstJoinedAt: string;
   lastSeenAt: string;
+  leftAt?: string | null;
+  rejoinCount?: number;
+  sessions?: AttendanceSessionLog[];
   isOnline: boolean;
 }
 
@@ -1227,20 +1235,44 @@ export function LiveKitClassRoomV2({
           if (isMounted && Array.isArray(msgs) && msgs.length > 0) {
             setChatMessages((prev) => {
               const existingIds = new Set(prev.map((m) => m.id).filter(Boolean));
-              const existingKeys = new Set(prev.map((m) => `${m.sender}_${m.text}`));
               const toAdd: ChatMessage[] = [];
               for (const m of msgs) {
                 const s = m.senderName || m.sender?.name || m.sender || "User";
                 const t = m.message || m.content || m.text;
+                const ts = new Date(m.createdAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
                 const mId = m.id;
-                const key = `${s}_${t}`;
-                if ((!mId || !existingIds.has(mId)) && !existingKeys.has(key)) {
+                // Avoid duplicating optimistic local/WebRTC messages sent within the same minute
+                const matchesRecentOptimistic = prev.some(
+                  (pm) => pm.sender === s && pm.text === t && pm.timestamp === ts
+                );
+                if ((!mId || !existingIds.has(mId)) && !matchesRecentOptimistic) {
                   toAdd.push({
-                    id: mId || Math.random().toString(36).slice(2, 9),
+                    id: mId || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
                     sender: s,
                     role: m.senderRole || m.role || "Student",
                     text: t,
-                    timestamp: new Date(m.createdAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                    timestamp: ts,
+                  });
+                }
+              }
+              if (toAdd.length > 0) {
+                const myNameLower = (confirmedDisplayName || name || "").trim().toLowerCase();
+                const incomingFromOthers = toAdd.filter(
+                  (msg) => !myNameLower || msg.sender.trim().toLowerCase() !== myNameLower
+                );
+                const isChatVisible =
+                  isRightPanelOpen &&
+                  activeTabRef.current === "chat" &&
+                  !isImmersed &&
+                  typeof window !== "undefined" &&
+                  window.innerWidth >= 768;
+                if (incomingFromOthers.length > 0 && !isChatVisible) {
+                  setUnreadChatCount((c) => c + incomingFromOthers.length);
+                  const latest = incomingFromOthers[incomingFromOthers.length - 1];
+                  setRecentActivityAlert({
+                    type: "chat",
+                    text: latest.text,
+                    sender: latest.sender,
                   });
                 }
               }
@@ -1427,8 +1459,8 @@ export function LiveKitClassRoomV2({
       token={tokenData.token}
       serverUrl={tokenData.wsUrl}
       connect={true}
-      video={initialCameraEnabled}
-      audio={initialMicEnabled}
+      video={false}
+      audio={false}
       options={roomOptions}
       connectOptions={connectOptions}
       onDisconnected={(reason) => {
@@ -2781,13 +2813,29 @@ function AttendanceRosterModal({
   }, [webinarRegistrations, search]);
 
   const exportLiveCSV = () => {
-    const headers = ["Participant Name", "Role", "First Joined At", "Current Status"];
-    const rows = attendeesArray.map((a) => [
-      `"${a.name}"`,
-      `"${a.role}"`,
-      `"${a.firstJoinedAt}"`,
-      `"${a.isOnline ? "Active" : "Left"}"`,
-    ]);
+    const headers = [
+      "Participant Name",
+      "Role",
+      "Admit Time",
+      "Latest Leave Time",
+      "Rejoin Count",
+      "Session History",
+      "Current Status",
+    ];
+    const rows = attendeesArray.map((a) => {
+      const history = (a.sessions || [{ joinedAt: a.firstJoinedAt, leftAt: a.leftAt }])
+        .map((s, i) => `${i === 0 ? "Admit" : `Rejoin #${i}`}: ${s.joinedAt}${s.leftAt ? ` -> Left: ${s.leftAt}` : " -> Active"}`)
+        .join(" | ");
+      return [
+        `"${a.name}"`,
+        `"${a.role}"`,
+        `"${a.firstJoinedAt}"`,
+        `"${a.leftAt || (a.isOnline ? "Active" : a.lastSeenAt)}"`,
+        `"${a.rejoinCount || 0}"`,
+        `"${history}"`,
+        `"${a.isOnline ? "Active" : "Left"}"`,
+      ];
+    });
     const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
@@ -2941,7 +2989,8 @@ function AttendanceRosterModal({
                   <tr>
                     <th className="py-2.5 px-3">Participant Name</th>
                     <th className="py-2.5 px-3">Role</th>
-                    <th className="py-2.5 px-3">First Joined</th>
+                    <th className="py-2.5 px-3">Admit Time</th>
+                    <th className="py-2.5 px-3">Leave / Rejoin Timeline</th>
                     <th className="py-2.5 px-3 text-center">Status</th>
                     {isTeacher && <th className="py-2.5 px-3 text-right">Microphone</th>}
                   </tr>
@@ -2969,7 +3018,26 @@ function AttendanceRosterModal({
                           {a.role}
                         </span>
                       </td>
-                      <td className="py-3 px-3 text-white/50">{a.firstJoinedAt}</td>
+                      <td className="py-3 px-3 text-white/70 whitespace-nowrap">{a.firstJoinedAt}</td>
+                      <td className="py-3 px-3">
+                        <div className="flex flex-col gap-1 text-[10px]">
+                          {(a.sessions && a.sessions.length > 0 ? a.sessions : [{ joinedAt: a.firstJoinedAt, leftAt: a.leftAt }]).map((sess, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`px-1.5 py-0.5 rounded font-semibold ${idx === 0 ? "bg-emerald-500/15 text-emerald-300" : "bg-blue-500/15 text-blue-300"}`}>
+                                {idx === 0 ? "Admit" : `Rejoin #${idx}`} {sess.joinedAt}
+                              </span>
+                              <span className="text-white/30">→</span>
+                              {sess.leftAt ? (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 font-semibold">
+                                  Left {sess.leftAt}
+                                </span>
+                              ) : (
+                                <span className="text-emerald-400 font-semibold">In Session</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
                       <td className="py-3 px-3 text-center">
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${a.isOnline
@@ -3215,6 +3283,25 @@ function V2ClassVideoGrid({
   // Screen presentation rotation state (0°, 90°, 180°, 270°) for iPad orientation fix
   const [screenRotation, setScreenRotation] = useState<0 | 90 | 180 | 270>(0);
 
+  useEffect(() => {
+    const onRemoteRotate = (e: any) => {
+      const rot = e?.detail?.rotation;
+      if (rot === 0 || rot === 90 || rot === 180 || rot === 270) {
+        setScreenRotation(rot);
+      }
+    };
+    window.addEventListener("educare:screen-rotation", onRemoteRotate);
+    return () => window.removeEventListener("educare:screen-rotation", onRemoteRotate);
+  }, []);
+
+  const updateScreenRotation = (next: 0 | 90 | 180 | 270) => {
+    setScreenRotation(next);
+    if (isTeacher) {
+      const room = (window as any).__lk_room;
+      safePublishData(room, { type: "SCREEN_ROTATION", rotation: next });
+    }
+  };
+
   // Screen Share Spotlight View
   if (screenTrack) {
     return (
@@ -3240,7 +3327,7 @@ function V2ClassVideoGrid({
           {/* iPad Orientation Fix & Screen Rotation Badge */}
           <div className="absolute top-3 right-3 flex items-center gap-1.5 z-20">
             <button
-              onClick={() => setScreenRotation((prev) => ((prev + 90) % 360) as 0 | 90 | 180 | 270)}
+              onClick={() => updateScreenRotation(((screenRotation + 90) % 360) as 0 | 90 | 180 | 270)}
               className="bg-black/75 hover:bg-black/95 text-white text-xs font-semibold px-2.5 py-1.5 rounded-xl shadow-lg flex items-center gap-1.5 backdrop-blur-md border border-white/20 transition-all cursor-pointer"
               title="Rotate Screen Presentation (fix iPad sideways presentation)"
             >
@@ -3249,7 +3336,7 @@ function V2ClassVideoGrid({
             </button>
             {screenRotation !== 0 && (
               <button
-                onClick={() => setScreenRotation(0)}
+                onClick={() => updateScreenRotation(0)}
                 className="bg-white/10 hover:bg-white/20 text-white text-xs px-2 py-1.5 rounded-xl shadow backdrop-blur-md border border-white/15 transition-all cursor-pointer"
                 title="Reset to 0°"
               >
@@ -4288,11 +4375,28 @@ function V2BottomControlDock({
         </div>
       )}
 
-      {/* Screen Share (Circular - Teacher / Presenter) */}
+      {/* Screen Share (Circular - Teacher / Presenter, enabled on iPad/Tablets too) */}
       {isTeacher && (
         <button
           {...screenProps}
-          className={`hidden sm:flex h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 rounded-full items-center justify-center transition-all active:scale-95 shadow-md shrink-0 ${
+          onClick={async (e) => {
+            e.stopPropagation();
+            try {
+              if (room?.localParticipant) {
+                await room.localParticipant.setScreenShareEnabled(!screenOn);
+              } else if (typeof screenProps.onClick === "function") {
+                screenProps.onClick(e as any);
+              }
+            } catch (err: any) {
+              console.warn("Screen share toggle error:", err);
+              alert(
+                err?.name === "NotAllowedError"
+                  ? "Screen sharing permission was cancelled or denied."
+                  : "Screen sharing is not supported in this browser or was interrupted. On iPad, use Safari (iPadOS 16+) over HTTPS."
+              );
+            }
+          }}
+          className={`flex h-10 w-10 sm:h-11 sm:w-11 md:h-12 md:w-12 rounded-full items-center justify-center transition-all active:scale-95 shadow-md shrink-0 cursor-pointer ${
             screenOn
               ? "bg-blue-600 text-white shadow-blue-600/30"
               : "bg-white/10 hover:bg-white/15 text-white border border-white/10"
@@ -4831,10 +4935,23 @@ function ClassroomV2Sync({
 
         const existing = nextMap.get(id);
         if (existing) {
+          const prevSessions = existing.sessions && existing.sessions.length > 0
+            ? [...existing.sessions]
+            : [{ joinedAt: existing.firstJoinedAt, leftAt: existing.leftAt || null }];
+          let nextRejoinCount = existing.rejoinCount || 0;
+          if (!existing.isOnline) {
+            // Participant rejoined after leaving
+            prevSessions.push({ joinedAt: nowStr, leftAt: null });
+            nextRejoinCount += 1;
+          }
           nextMap.set(id, {
             ...existing,
+            name: p.name || existing.name,
             isOnline: true,
             lastSeenAt: nowStr,
+            leftAt: null,
+            rejoinCount: nextRejoinCount,
+            sessions: prevSessions,
           });
         } else {
           nextMap.set(id, {
@@ -4843,15 +4960,31 @@ function ClassroomV2Sync({
             role,
             firstJoinedAt: nowStr,
             lastSeenAt: nowStr,
+            leftAt: null,
+            rejoinCount: 0,
+            sessions: [{ joinedAt: nowStr, leftAt: null }],
             isOnline: true,
           });
         }
       });
 
-      // Mark missing participants as offline
+      // Mark missing participants as offline and record leave timestamp
       nextMap.forEach((att, key) => {
         if (!currentIds.has(key) && att.isOnline) {
-          nextMap.set(key, { ...att, isOnline: false, lastSeenAt: nowStr });
+          const prevSessions = att.sessions && att.sessions.length > 0
+            ? [...att.sessions]
+            : [{ joinedAt: att.firstJoinedAt, leftAt: null }];
+          const lastIdx = prevSessions.length - 1;
+          if (lastIdx >= 0 && !prevSessions[lastIdx].leftAt) {
+            prevSessions[lastIdx] = { ...prevSessions[lastIdx], leftAt: nowStr };
+          }
+          nextMap.set(key, {
+            ...att,
+            isOnline: false,
+            lastSeenAt: nowStr,
+            leftAt: nowStr,
+            sessions: prevSessions,
+          });
         }
       });
 
@@ -4912,16 +5045,20 @@ function ClassroomV2Sync({
         } else if (data.type === "WHITEBOARD_PERMISSION") {
           if (!isSenderHost) return;
           setAllowStudentWhiteboardDraw(!!data.allowStudentDraw);
+        } else if (data.type === "SCREEN_ROTATION") {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("educare:screen-rotation", { detail: { rotation: data.rotation } }));
+          }
         } else if (data.type === "CHAT_MESSAGE") {
           setChatMessages((prev: any) => {
             const msgId = data.id;
-            const key = `${data.sender}_${data.text}`;
-            if (prev.some((m: any) => (m.id && msgId && m.id === msgId) || `${m.sender}_${m.text}` === key)) return prev;
+            if (msgId && prev.some((m: any) => m.id === msgId)) return prev;
+            if (!msgId && prev.some((m: any) => m.sender === data.sender && m.text === data.text && m.timestamp === data.timestamp)) {
+              return prev;
+            }
             return [...prev, data];
           });
-          if (activeTabRef.current !== "chat") {
-            setUnreadChatCount((prev: number) => prev + 1);
-          }
+          setUnreadChatCount((prev: number) => prev + 1);
           onNewChatMessageRef.current?.(data);
         } else if (data.type === "FILE_SHARED") {
           const newFile = { name: data.name, url: data.url };

@@ -199,7 +199,13 @@ export function validateCsrf(request: Request): { valid: boolean; reason?: strin
     ? Array.from(new Set([...canonicalOrigins, ...devOrigins]))
     : Array.from(new Set([...canonicalOrigins, ...devOrigins]));
 
-  if (!allowedOrigins.includes(cleanOrigin)) {
+  const isLocalLanDevOrigin =
+    !isProduction &&
+    /^http:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[a-z0-9-]+\.local)(:\d+)?$/i.test(
+      cleanOrigin
+    );
+
+  if (!allowedOrigins.includes(cleanOrigin) && !isLocalLanDevOrigin) {
     return { valid: false, reason: `Origin ${cleanOrigin} is not in trusted origin list` };
   }
 

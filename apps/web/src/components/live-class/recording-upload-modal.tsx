@@ -71,6 +71,16 @@ export function RecordingUploadModal({
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
   const [releaseImmediately, setReleaseImmediately] = useState<boolean>(false);
+  const [qualityPreset, setQualityPreset] = useState<"1080p" | "720p">("1080p");
+  const [availableBatches, setAvailableBatches] = useState<Array<{ id: string; name: string; standard?: { name: string } }>>([]);
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetchApi<any[]>("/setup/batches")
+      .then((list) => setAvailableBatches(Array.isArray(list) ? list : []))
+      .catch(() => {});
+  }, [isOpen]);
 
   // Close on Escape key when idle
   useEffect(() => {
@@ -174,6 +184,7 @@ export function RecordingUploadModal({
             fileSize: uploadBlob.size,
             duration: durationSeconds,
             isReleased: releaseImmediately,
+            ...(selectedBatchIds.length > 0 ? { batchIds: selectedBatchIds } : {}),
           }),
         });
       }
@@ -209,11 +220,12 @@ export function RecordingUploadModal({
       let isCompressed = false;
 
       try {
+        const is1080p = qualityPreset === "1080p";
         const result = await compressVideo(videoBlob, {
-          maxWidth: 1280,
-          maxHeight: 720,
-          targetFps: 24,
-          videoBitrate: 1_200_000,
+          maxWidth: is1080p ? 1920 : 1280,
+          maxHeight: is1080p ? 1080 : 720,
+          targetFps: is1080p ? 30 : 24,
+          videoBitrate: is1080p ? 3_000_000 : 1_200_000,
           knownDurationSeconds: durationSeconds,
           playbackRate: 1.0,
           onProgress: ({ percent, stage }) => {
@@ -306,9 +318,82 @@ export function RecordingUploadModal({
                 </div>
                 <div>
                   <span className="text-white/40 block text-[10px] uppercase font-bold tracking-wider">Target Format</span>
-                  <span className="font-bold text-purple-300 text-sm mt-0.5 block">720p · 24fps</span>
+                  <span className="font-bold text-purple-300 text-sm mt-0.5 block">
+                    {qualityPreset === "1080p" ? "1080p HD · 30fps" : "720p · 24fps"}
+                  </span>
                 </div>
               </div>
+
+              {/* Resolution Quality Selector (1080p Full HD vs 720p) */}
+              <div className="p-3 rounded-2xl bg-white/5 border border-white/10 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-white">Video Quality</span>
+                  <span className="text-[10px] text-white/50">Supports up to Full HD 1080p</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { id: "1080p", label: "HD 1080p", desc: "1920×1080 · Crisp" },
+                      { id: "720p", label: "HD 720p", desc: "1280×720 · Compact" },
+                    ] as const
+                  ).map((q) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => setQualityPreset(q.id)}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        qualityPreset === q.id
+                          ? "border-purple-500 bg-purple-600/20 text-white"
+                          : "border-white/10 bg-white/5 text-white/60 hover:bg-white/10"
+                      }`}
+                    >
+                      <div className="font-bold text-xs">{q.label}</div>
+                      <div className="text-[10px] text-white/50">{q.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Multi-Batch Target Selection */}
+              {availableBatches.length > 0 && (
+                <div className="p-3 rounded-2xl bg-white/5 border border-white/10 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-white">Target Batches (Multiple Selection)</span>
+                    {selectedBatchIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBatchIds([])}
+                        className="text-[10px] text-purple-300 hover:text-white"
+                      >
+                        Clear ({selectedBatchIds.length})
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto scrollbar-thin">
+                    {availableBatches.map((b) => {
+                      const active = selectedBatchIds.includes(b.id);
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedBatchIds((prev) =>
+                              active ? prev.filter((id) => id !== b.id) : [...prev, b.id]
+                            )
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer ${
+                            active
+                              ? "bg-purple-600 border-purple-400 text-white"
+                              : "bg-white/5 border-white/10 text-white/70 hover:bg-white/10"
+                          }`}
+                        >
+                          {b.name}{b.standard?.name ? ` (${b.standard.name})` : ""}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Informative description banner */}
               <div className="p-3.5 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-xs text-purple-200 flex items-start gap-2.5">
