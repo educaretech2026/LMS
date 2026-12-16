@@ -1044,35 +1044,69 @@ export class LiveClassService implements OnModuleInit {
     if (data.deliveryProvider !== undefined) updateData.deliveryProvider = data.deliveryProvider;
     if (data.externalMeetingUrl !== undefined) updateData.externalMeetingUrl = data.externalMeetingUrl;
     if (data.isPublic !== undefined) updateData.isPublic = Boolean(data.isPublic);
+    if (data.isRecordingReleased !== undefined) updateData.isRecordingReleased = Boolean(data.isRecordingReleased);
     if (data.description !== undefined) updateData.description = data.description;
     if (data.backgroundImageUrl !== undefined) updateData.backgroundImageUrl = data.backgroundImageUrl;
+    if (Array.isArray(data.boardIds)) updateData.boardId = data.boardIds[0] || null;
+    else if (data.boardId !== undefined) updateData.boardId = data.boardId || null;
+    if (Array.isArray(data.standardIds)) updateData.standardId = data.standardIds[0] || null;
+    else if (data.standardId !== undefined) updateData.standardId = data.standardId || null;
+    if (Array.isArray(data.centreIds)) updateData.centreId = data.centreIds[0] || null;
+    else if (data.centreId !== undefined) updateData.centreId = data.centreId || null;
     if (data.scheduledAt !== undefined) {
       const d = new Date(data.scheduledAt);
       if (isNaN(d.getTime())) throw new BadRequestException('Invalid scheduledAt date');
       updateData.scheduledAt = d;
     }
 
+    let updated: any;
     try {
-      return await this.prisma.liveClass.update({
+      updated = await this.prisma.liveClass.update({
         where: { id },
         data: updateData,
       });
     } catch {
       try {
-        return await this.prisma.liveClass.update({
+        updated = await this.prisma.liveClass.update({
           where: { id },
           data: updateData,
           select: SAFE_LIVE_CLASS_SELECT,
         });
       } catch {
         const { deliveryProvider, externalMeetingUrl, substituteTeacherId, egressId, whiteboardData, ...baselineUpdateData } = updateData;
-        return await this.prisma.liveClass.update({
+        updated = await this.prisma.liveClass.update({
           where: { id },
           data: baselineUpdateData,
           select: SAFE_LIVE_CLASS_SELECT,
         });
       }
     }
+
+    if (data.isRecordingReleased !== undefined) {
+      await this.prisma.liveClassRecording
+        .updateMany({
+          where: { liveClassId: id },
+          data: { isReleased: Boolean(data.isRecordingReleased) },
+        })
+        .catch(() => {});
+    }
+
+    if (
+      Array.isArray(data.boardIds) ||
+      Array.isArray(data.standardIds) ||
+      Array.isArray(data.centreIds) ||
+      Array.isArray(data.batchIds)
+    ) {
+      await this.saveClassTargets(id, {
+        boardIds: Array.isArray(data.boardIds) ? data.boardIds : undefined,
+        standardIds: Array.isArray(data.standardIds) ? data.standardIds : undefined,
+        centreIds: Array.isArray(data.centreIds) ? data.centreIds : undefined,
+        batchIds: Array.isArray(data.batchIds) ? data.batchIds : undefined,
+      });
+    }
+
+    const enriched = await this.attachTargetsToClasses([updated]);
+    return enriched[0] || updated;
   }
 
   async updateStatus(id: string, status: 'SCHEDULED' | 'LIVE' | 'ENDED', user?: any): Promise<any> {

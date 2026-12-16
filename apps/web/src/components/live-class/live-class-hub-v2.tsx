@@ -182,6 +182,7 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
   const [selectedRegistrationsClass, setSelectedRegistrationsClass] = useState<ApiLiveClass | null>(null);
   const [selectedAttachmentsClass, setSelectedAttachmentsClass] = useState<ApiLiveClass | null>(null);
   const [playingRecording, setPlayingRecording] = useState<{ id?: string; url: string; title: string } | null>(null);
+  const [editingRecordingAccess, setEditingRecordingAccess] = useState<ApiLiveClass | null>(null);
   const [uploadModalClass, setUploadModalClass] = useState<ApiLiveClass | null>(null);
   const [uploadModalFile, setUploadModalFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -682,6 +683,7 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
                 onDownloadRecording={isStaff && cls.recordingUrl ? () => handleDownloadRecording(cls.id, cls.title) : undefined}
                 onUploadRecording={isStaff ? () => handleTriggerUpload(cls) : undefined}
                 onToggleReleaseRecording={isStaff ? () => handleToggleReleaseRecording(cls) : undefined}
+                onEditRecordingAccess={isStaff && cls.recordingUrl ? () => setEditingRecordingAccess(cls) : undefined}
               />
             ))}
           </div>
@@ -783,6 +785,18 @@ export function LiveClassHubV2({ onJoinRoom }: LiveClassHubV2Props) {
           onClose={() => setPlayingRecording(null)}
         />
       )}
+
+      {/* Edit Recorded Live Class Visibility / Audience Modal */}
+      {editingRecordingAccess && (
+        <EditRecordingAccessModalV2
+          cls={editingRecordingAccess}
+          onClose={() => setEditingRecordingAccess(null)}
+          onSaved={(updated) => {
+            setClasses((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+            setEditingRecordingAccess(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -800,6 +814,7 @@ function ClassSessionCard({
   onDownloadRecording,
   onUploadRecording,
   onToggleReleaseRecording,
+  onEditRecordingAccess,
 }: {
   cls: ApiLiveClass;
   isStaff: boolean;
@@ -812,6 +827,7 @@ function ClassSessionCard({
   onDownloadRecording?: () => void;
   onUploadRecording?: () => void;
   onToggleReleaseRecording?: () => void;
+  onEditRecordingAccess?: () => void;
 }) {
   const isLive = cls.status === "LIVE";
   const isEnded = cls.status === "ENDED";
@@ -1059,7 +1075,7 @@ function ClassSessionCard({
               </p>
 
               {/* Action buttons row */}
-              <div className="flex items-center gap-2 pt-2 border-t border-slate-200/70">
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/70">
                 {/* Watch / Preview Button */}
                 {onWatchRecording && (
                   <button
@@ -1068,7 +1084,7 @@ function ClassSessionCard({
                       e.stopPropagation();
                       onWatchRecording();
                     }}
-                    className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold transition-all shadow-xs active:scale-[0.98] cursor-pointer ${
+                    className={`flex-1 min-w-[110px] inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold transition-all shadow-xs active:scale-[0.98] cursor-pointer ${
                       cls.isRecordingReleased
                         ? "bg-indigo-600 hover:bg-indigo-700 text-white shadow-indigo-600/20"
                         : "bg-slate-900 hover:bg-slate-800 text-white"
@@ -1077,6 +1093,22 @@ function ClassSessionCard({
                   >
                     <Play size={12} className="fill-white" />
                     <span>{isStaff && !cls.isRecordingReleased ? "Preview Replay" : "Watch Replay"}</span>
+                  </button>
+                )}
+
+                {/* Staff Edit Recording Visibility / Audience Button */}
+                {isStaff && onEditRecordingAccess && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEditRecordingAccess();
+                    }}
+                    className="inline-flex items-center justify-center gap-1 py-2 px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 hover:border-indigo-200 text-xs font-bold transition-all active:scale-[0.98] cursor-pointer shrink-0"
+                    title="Edit who can view this recorded class"
+                  >
+                    <SlidersHorizontal size={12} />
+                    <span>Edit Access</span>
                   </button>
                 )}
 
@@ -2801,6 +2833,230 @@ function ClassScheduleModalV2({
               })
             )}
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Modal: Edit Recorded Live Class Visibility / Audience ── */
+function EditRecordingAccessModalV2({
+  cls,
+  onClose,
+  onSaved,
+}: {
+  cls: ApiLiveClass;
+  onClose: () => void;
+  onSaved: (updated: ApiLiveClass) => void;
+}) {
+  const [boards, setBoards] = useState<SetupOption[]>([]);
+  const [standards, setStandards] = useState<SetupOption[]>([]);
+  const [batches, setBatches] = useState<SetupOption[]>([]);
+  const [centres, setCentres] = useState<SetupOption[]>([]);
+
+  const [selectedBoardIds, setSelectedBoardIds] = useState<string[]>(() =>
+    Array.isArray(cls.boardIds) && cls.boardIds.length > 0
+      ? cls.boardIds
+      : cls.board?.id
+      ? [cls.board.id]
+      : []
+  );
+  const [selectedStandardIds, setSelectedStandardIds] = useState<string[]>(() =>
+    Array.isArray(cls.standardIds) && cls.standardIds.length > 0
+      ? cls.standardIds
+      : cls.standard?.id
+      ? [cls.standard.id]
+      : []
+  );
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>(() =>
+    Array.isArray(cls.batchIds) ? cls.batchIds : []
+  );
+  const [selectedCentreIds, setSelectedCentreIds] = useState<string[]>(() =>
+    Array.isArray(cls.centreIds) && cls.centreIds.length > 0
+      ? cls.centreIds
+      : cls.centre?.id
+      ? [cls.centre.id]
+      : []
+  );
+  const [isPublic, setIsPublic] = useState<boolean>(Boolean(cls.isPublic));
+  const [isReleased, setIsReleased] = useState<boolean>(Boolean(cls.isRecordingReleased));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    Promise.all([
+      fetchApi<SetupOption[]>("/setup/boards").catch(() => []),
+      fetchApi<SetupOption[]>("/setup/standards").catch(() => []),
+      fetchApi<SetupOption[]>("/setup/batches").catch(() => []),
+      fetchApi<SetupOption[]>("/setup/centres").catch(() => []),
+    ])
+      .then(([b, s, bt, c]) => {
+        setBoards(Array.isArray(b) ? b : []);
+        setStandards(Array.isArray(s) ? s : []);
+        setBatches(Array.isArray(bt) ? bt : []);
+        setCentres(Array.isArray(c) ? c : []);
+      })
+      .catch(() => {});
+  }, []);
+
+  const filteredStandards = useMemo(() => {
+    if (selectedBoardIds.length === 0) return standards;
+    return standards.filter((s) => !s.boardId || selectedBoardIds.includes(s.boardId));
+  }, [standards, selectedBoardIds]);
+
+  const filteredBatches = useMemo(() => {
+    return batches.filter((bt) => {
+      const okBoard = selectedBoardIds.length === 0 || !bt.boardId || selectedBoardIds.includes(bt.boardId);
+      const okStd = selectedStandardIds.length === 0 || !bt.standardId || selectedStandardIds.includes(bt.standardId);
+      const okCentre = selectedCentreIds.length === 0 || !bt.centreId || selectedCentreIds.includes(bt.centreId);
+      return okBoard && okStd && okCentre;
+    });
+  }, [batches, selectedBoardIds, selectedStandardIds, selectedCentreIds]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await fetchApi<ApiLiveClass>(`/live-class/${cls.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          isPublic,
+          isRecordingReleased: isReleased,
+          boardIds: selectedBoardIds,
+          standardIds: selectedStandardIds,
+          batchIds: selectedBatchIds,
+          centreIds: selectedCentreIds,
+        }),
+      });
+      onSaved(updated || { ...cls, isPublic, isRecordingReleased: isReleased, boardIds: selectedBoardIds, standardIds: selectedStandardIds, batchIds: selectedBatchIds, centreIds: selectedCentreIds });
+    } catch (e: any) {
+      setError(e?.message || "Failed to update recording visibility");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[90dvh] flex flex-col">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-8 w-8 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+              <SlidersHorizontal className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 truncate">Edit Recording Access</h2>
+              <p className="text-[11px] text-slate-500 truncate">{cls.title} · {cls.subject}</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 p-1">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1">
+          {error && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* Release Status Toggle */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-slate-900">Student Visibility</p>
+              <p className="text-[11px] text-slate-500">
+                {isReleased
+                  ? "Released — visible to the selected students below."
+                  : "Private draft — only teachers and admins can view."}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsReleased((v) => !v)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shrink-0 cursor-pointer ${
+                isReleased
+                  ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                  : "bg-slate-200 text-slate-700 hover:bg-slate-300"
+              }`}
+            >
+              {isReleased ? "Released" : "Private Draft"}
+            </button>
+          </div>
+
+          {/* Public vs Specific Cohort */}
+          <div className="rounded-xl border border-slate-200 p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold text-slate-900">All Students / Public</p>
+              <p className="text-[11px] text-slate-500">
+                Allow any student across all batches and centres to view this recording.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={isPublic}
+              onChange={(e) => setIsPublic(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+            />
+          </div>
+
+          {!isPublic && (
+            <div className="space-y-2.5">
+              <p className="text-[11px] font-semibold text-slate-500">
+                Select who can view this recording (leave all unselected for all enrolled students):
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <CheckboxMultiDropdown
+                  label="Target Board"
+                  placeholder="All Boards"
+                  options={boards}
+                  selectedIds={selectedBoardIds}
+                  onChange={setSelectedBoardIds}
+                />
+                <CheckboxMultiDropdown
+                  label="Target Standard / Class"
+                  placeholder="All Classes"
+                  options={filteredStandards}
+                  selectedIds={selectedStandardIds}
+                  onChange={setSelectedStandardIds}
+                />
+                <CheckboxMultiDropdown
+                  label="Target Batches"
+                  placeholder="All Batches"
+                  options={filteredBatches}
+                  selectedIds={selectedBatchIds}
+                  onChange={setSelectedBatchIds}
+                  formatOption={(bt) => `${bt.name}${bt.standard?.name ? ` (${bt.standard.name})` : ""}`}
+                />
+                <CheckboxMultiDropdown
+                  label="Centre / Branch"
+                  placeholder="All Centres"
+                  options={centres}
+                  selectedIds={selectedCentreIds}
+                  onChange={setSelectedCentreIds}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 px-6 py-4 border-t border-slate-200 bg-slate-50 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleSave}
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-60"
+          >
+            {saving ? "Saving..." : "Save Access"}
+          </button>
         </div>
       </div>
     </div>
